@@ -1,4 +1,4 @@
-# Godoy 3D Modding 0.11.23 beta
+# Godoy 3D Modding 0.11.24 beta
 
 ## PEDs do Pack de roupas na viatura
 

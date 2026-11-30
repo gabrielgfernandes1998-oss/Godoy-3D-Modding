@@ -10,6 +10,14 @@ export async function exerciseGlbConverter(page,output,{stub=false}={}){
  const box=await c.locator('#scene').boundingBox(),cx=-1.1+(2.2/3.4)/3,cy=-(2.2/3.4)/2+(2.2/3.4)/3;await page.mouse.click(box.x+box.width/2+cx*box.height/3.1,box.y+box.height/2-(cy-.05)*box.height/3.1);
  const paint=page.waitForEvent('download');await c.locator('#export-native').click();const painted=await paint,paintFile=path.join(output,'glb-painted.ytd');await painted.saveAs(paintFile);const after=parseYtd(await readFile(paintFile)).textures[0].decode(),r=rects[0];let changed=0;
  for(let i=0;i<pixels.length;i+=4)if(after[i]!==pixels[i]||after[i+1]!==pixels[i+1]||after[i+2]!==pixels[i+2]){changed++;const x=i/4%size,y=Math.floor(i/4/size);assert.ok(x>=r.x-1&&x<=r.x+r.width+1&&y>=r.y-1&&y<=r.y+r.height+1,'large 3D brush cannot alter another material or leave the hit UV region');}assert.ok(changed>0,'3D material chart must be paintable');
- await c.locator('#add-text').click();await c.locator('#text-content').fill('FL');await page.mouse.click(box.x+box.width/2+cx*box.height/3.1,box.y+box.height/2-(cy-.05)*box.height/3.1);await c.locator('#text-flip-x').check();await c.locator('#text-flip-y').check();const saved=page.waitForEvent('download');await c.locator('#save-project').click();const projectPath=path.join(output,'mirrored-text.godoycloth');await (await saved).saveAs(projectPath);const project=JSON.parse(await readFile(projectPath,'utf8')),text=project.layers.layers.find(l=>l.type==='text');assert.ok(text?.flipX&&text?.flipY,'both text reflections persist in the project');
+ await c.locator('#add-text').click();
+ assert.equal(await c.locator('#projection-mode').inputValue(),'3d');
+ await c.locator('#text-content').fill('FL');
+ await page.mouse.click(box.x+box.width/2+cx*box.height/3.1,box.y+box.height/2-(cy-.05)*box.height/3.1);
+ await c.locator('#projection-flip-x').check();await c.locator('#projection-flip-y').check();
+ const saved=page.waitForEvent('download');await c.locator('#save-project').click();
+ const projectPath=path.join(output,'mirrored-text.godoycloth');await (await saved).saveAs(projectPath);
+ const project=JSON.parse(await readFile(projectPath,'utf8')),text=project.layers.layers.find(l=>l.type==='text');
+ assert.ok(text?.projection&&text.flipX&&text.flipY,'the 3D text projection and both reflections persist');
 
 }
