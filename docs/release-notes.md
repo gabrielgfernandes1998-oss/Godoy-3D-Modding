@@ -1,13 +1,15 @@
-# Godoy 3D Modding 0.11.20 beta
+# Godoy 3D Modding 0.11.21 beta
 
-## Prévia do personagem em assentos
+## PEDs da biblioteca no editor de viaturas
 
-- Na guia **Assentos e giroflex**, selecione um assento do projeto e ative **Mostrar no assento selecionado**.
-- Use o manequim sentado ou a pose pendurada, com as mãos à frente, para avaliar o espaço e o alinhamento com a viatura.
-- Ajuste o deslocamento e a rotação do personagem nos três eixos. O ajuste da prévia é salvo separadamente para cada assento no projeto `.paintfive`.
-- Para pré-visualizar outra animação, abra um personagem em GLB com as texturas e os clipes incorporados, e escolha a animação na lista. Reimporte o GLB ao reabrir o projeto.
+- Em **Assentos e giroflex**, selecione um assento e escolha o **PED cadastrado**. O editor carrega o modelo já salvo em **Malhas** ou no **Conversor**.
+- A lista de animações usa os clipes gravados no PED. Modelos sem clipes aparecem na pose estática. A escolha do PED, o deslocamento e a rotação ficam salvos por assento no projeto `.paintfive`.
 
-O personagem e os clipes são recursos de prévia. A posição gravada no YFT continua sendo a do marcador de assento. Para usar outra animação no FiveM, o mod precisa referenciá-la no layout ou no script do veículo.
+## Transformações de imagem
+
+- Na colocação ou na edição de uma camada de imagem, combine espelhamento horizontal, espelhamento vertical e rotação de 0° a 360°.
+- **Redefinir transformação** restaura a orientação da camada selecionada e mantém sua posição e escala.
+- As alterações aparecem na prévia e ficam salvas no projeto e nas exportações PNG e YTD.
 
 ## Windows x64
 

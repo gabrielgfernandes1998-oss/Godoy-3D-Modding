@@ -10,21 +10,29 @@ const $ = (s) => document.querySelector(s),
   value = (id) => $(id).value,
   num = (id) => Number(value(id));
 const editable = (l) => l && l.type !== "raster";
-const textTransforms = {
-  "text-flip-x": "flipX",
-  "text-flip-y": "flipY",
-  "text-reverse": "reverseText",
-  "text-rotation": "rotation",
-  "text-width-percent": "widthPercent",
-  "text-height-percent": "heightPercent",
+const orientationFields = (prefix, angle) => [
+  [`${prefix}-flip-x`, "flipX"],
+  [`${prefix}-flip-y`, "flipY"],
+  [angle, "rotation", "°"],
+];
+const transforms = {
+  text: [
+    ...orientationFields("text", "text-rotation"),
+    ["text-reverse", "reverseText"],
+    ["text-width-percent", "widthPercent", "%"],
+    ["text-height-percent", "heightPercent", "%"],
+  ],
+  image: orientationFields("image", "rotation"),
 };
-const textTransformUnits = {
-  "text-rotation": "°",
-  "text-width-percent": "%",
-  "text-height-percent": "%",
-};
-const textAngle = (angle) =>
+const originalOrientation = { flipX: false, flipY: false, rotation: 0 };
+const angle360 = (angle) =>
   angle >= 0 && angle <= 360 ? angle : ((angle % 360) + 360) % 360;
+const flipControls = (prefix) => `
+  <label class="label-row">Inverter horizontalmente<input id="${prefix}-flip-x" type="checkbox"></label>
+  <label class="label-row">Inverter verticalmente<input id="${prefix}-flip-y" type="checkbox"></label>`;
+const rotationControl = (id) => `
+  <div class="label-row"><label for="${id}">Rotação</label><output class="value" id="${id}-out" for="${id}">0°</output></div>
+  <input id="${id}" type="range" min="0" max="360" step="0.1" value="0">`;
 
 export class AdvancedEditor {
   constructor(host) {
@@ -34,6 +42,7 @@ export class AdvancedEditor {
     this.fonts = [];
     this.fontFaces = new Map();
     this.draft = null;
+    this.imageOrientation = originalOrientation;
     this.drag = null;
     this.pen = null;
     this.bindUI();
@@ -92,17 +101,20 @@ export class AdvancedEditor {
     );
     $(".text-controls").insertAdjacentHTML(
       "beforeend",
-      `<div class="section-title text-transform-title">TRANSFORMAÇÕES DO TEXTO</div>
-      <label class="label-row">Inverter horizontalmente<input id="text-flip-x" type="checkbox"></label>
-      <label class="label-row">Inverter verticalmente<input id="text-flip-y" type="checkbox"></label>
+      `<div class="section-title transform-title">TRANSFORMAÇÕES DO TEXTO</div>
+      ${flipControls("text")}
       <label class="label-row">Inverter ordem das letras<input id="text-reverse" type="checkbox"></label>
-      <div class="label-row"><label for="text-rotation">Rotação</label><output class="value" id="text-rotation-out" for="text-rotation">0°</output></div>
-      <input id="text-rotation" type="range" min="0" max="360" step="0.1" value="0">
+      ${rotationControl("text-rotation")}
       <div class="label-row"><label for="text-width-percent">Largura</label><output class="value" id="text-width-percent-out" for="text-width-percent">100%</output></div>
       <input id="text-width-percent" type="range" min="10" max="300" value="100">
       <div class="label-row"><label for="text-height-percent">Altura</label><output class="value" id="text-height-percent-out" for="text-height-percent">100%</output></div>
       <input id="text-height-percent" type="range" min="10" max="300" value="100">`,
     );
+    $(".image-scale").insertAdjacentHTML("beforeend", `
+      <div class="section-title transform-title">TRANSFORMAÇÕES DA IMAGEM</div>
+      ${flipControls("image")}
+      ${rotationControl("rotation")}
+      <button id="image-reset-transform" type="button" class="full">Redefinir transformação</button>`);
     const properties = document.createElement("div");
     properties.className = "object-controls hidden";
     properties.innerHTML = `<div class="section-title">OBJETO SELECIONADO</div><div class="transform-grid"><label>X<input id="object-x" type="number"></label><label>Y<input id="object-y" type="number"></label><label>Largura<input id="object-width" type="number" min="1" max="8192"></label><label>Altura<input id="object-height" type="number" min="1" max="8192"></label><label>Rotação<input id="object-rotation" type="number" min="-360" max="360"></label></div><button id="edit-path" class="full">Editar pontos da curva no UV</button><p class="help">Textos e formas permanecem editáveis após aplicar.</p>`;
@@ -155,14 +167,19 @@ export class AdvancedEditor {
         } else this.doc.edit(patch, id);
       };
 
-    for (const [id, key] of Object.entries(textTransforms)) {
-      const el = $("#" + id);
-      el.oninput = () => {
-        const unit = textTransformUnits[id];
-        this.modifyObject({ [key]: unit ? el.valueAsNumber : el.checked }, id, "text");
-        if (unit) $("#" + id + "-out").value = el.value + unit;
-      };
+    for (const [type, fields] of Object.entries(transforms)) {
+      for (const [id, key, unit] of fields) {
+        const el = $("#" + id);
+        el.oninput = () => {
+          const patch = { [key]: unit ? el.valueAsNumber : el.checked };
+          if (type === "image") this.transformImage(patch, id);
+          else this.modifyObject(patch, id, type);
+          if (unit) $("#" + id + "-out").value = el.value + unit;
+        };
+      }
     }
+    $("#image-reset-transform").onclick = () =>
+      this.transformImage(originalOrientation, "image-reset-transform");
 
     const textFields = {
       "text-content": "text",
@@ -344,6 +361,24 @@ export class AdvancedEditor {
       this.changed(false);
     } else this.doc.edit(patch, key);
   }
+  syncTransformControls(type, layer) {
+    for (const [id, key, unit] of transforms[type]) {
+      const el = $("#" + id);
+      if (unit) {
+        el.value = key === "rotation" ? angle360(layer.rotation ?? 0) : layer[key] ?? 100;
+        $("#" + id + "-out").value = el.value + unit;
+      } else el.checked = !!layer[key];
+    }
+  }
+  transformImage(patch, key) {
+    if (this.tool === "decal" && !this.draft) {
+      this.imageOrientation = { ...this.imageOrientation, ...patch };
+      this.syncTransformControls("image", this.imageOrientation);
+    } else this.modifyObject(patch, key, "image");
+  }
+  resetImagePlacement() {
+    this.imageOrientation = originalOrientation;
+  }
   textProps() {
     return {
       text: value("#text-content"),
@@ -451,7 +486,7 @@ export class AdvancedEditor {
     $("#edit-path").classList.toggle("hidden", l?.type !== "path");
     for (const id of ["object-width", "object-height", "object-rotation"]) {
       const el = $("#" + id);
-      el.closest("label").hidden = l?.type === "text";
+      el.closest("label").hidden = l?.type === "text" || (id === "object-rotation" && imageMode);
     }
     if (
       textMode &&
@@ -472,15 +507,10 @@ export class AdvancedEditor {
         "text-shadow-y": "shadowY",
       };
       for (const [id, k] of Object.entries(fields)) sync(id, l[k]);
-      for (const [id, key] of Object.entries(textTransforms)) {
-        const unit = textTransformUnits[id];
-        const el = $("#" + id);
-        if (unit) {
-          el.value = key === "rotation" ? textAngle(l.rotation ?? 0) : l[key] ?? 100;
-          $("#" + id + "-out").value = el.value + unit;
-        } else el.checked = !!l[key];
-      }
+      this.syncTransformControls("text", l);
     }
+    if (imageMode)
+      this.syncTransformControls("image", this.tool === "decal" && !this.draft ? this.imageOrientation : l);
     if (
       (l?.type === "shape" || l?.type === "path") &&
       (this.tool === "select" || this.editPoints)
@@ -489,10 +519,6 @@ export class AdvancedEditor {
       sync("shape-stroke", l.strokeWidth);
     }
     if (object && this.tool === "select") {
-      if (l.type !== "text") {
-        sync("rotation", l.rotation || 0);
-        $("#rotation-out").textContent = (l.rotation || 0) + "°";
-      }
       if (l.type === "image") {
         sync(
           "scale",
@@ -571,7 +597,7 @@ export class AdvancedEditor {
                 height:
                   (((this.doc.width * num("#scale")) / 100) * image.height) /
                   image.width,
-                rotation: num("#rotation"),
+                ...this.imageOrientation,
               };
         this.draft = this.doc.layer(tool === "text" ? "text" : "image", {
           ...props,

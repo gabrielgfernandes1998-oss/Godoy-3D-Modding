@@ -267,9 +267,10 @@ export class LayerDocument {
           if (l.strokeWidth > 0) c.strokeText(text, x, y);
           c.fillText(text, x, y);
         });
-      } else if (l.type === "image")
+      } else if (l.type === "image") {
+        c.scale(l.flipX ? -1 : 1, l.flipY ? -1 : 1);
         c.drawImage(l.canvas, -l.width / 2, -l.height / 2, l.width, l.height);
-      else {
+      } else {
         c.beginPath();
         if (l.type === "path") {
           l.points.forEach((p, i) => {
@@ -430,15 +431,18 @@ export class LayerDocument {
           raw.text.length > 500 ||
           typeof raw.font !== "string" ||
           raw.font.length > 200 ||
-          ["flipX", "flipY", "reverseText"].some(
-            (key) => raw[key] !== undefined && typeof raw[key] !== "boolean",
-          ) ||
+          (raw.reverseText !== undefined && typeof raw.reverseText !== "boolean") ||
           ["widthPercent", "heightPercent"].some(
             (key) => raw[key] !== undefined &&
               (!Number.isFinite(raw[key]) || raw[key] < 10 || raw[key] > 300),
           ))
       )
         throw Error("Texto de camada inválido.");
+      if (
+        ["text", "image"].includes(raw.type) &&
+        ["flipX", "flipY"].some((key) => raw[key] !== undefined && typeof raw[key] !== "boolean")
+      )
+        throw Error("Espelhamento de camada inválido.");
       if (
         raw.type === "shape" &&
         !["line", "rect", "ellipse"].includes(raw.shape)

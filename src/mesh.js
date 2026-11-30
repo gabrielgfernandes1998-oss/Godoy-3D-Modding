@@ -10,7 +10,8 @@ import {parseYft} from '../modules/vehicles/src/formats/yft.js';
 import {mergeStaticMeshes} from './mesh-core.js';
 import {rememberPed,readPed,forgetPed,rememberPedSkeleton,readPedSkeleton,forgetPedSkeleton,pedLibraryInfo} from './ped-library.js';
 import {SceneHistory,snapshotTransform,applyTransform,sameTransform} from './scene-history.js';
-import {nativeMatrix,sourceUnchanged,previewBindMatrix} from './ydd-export.js';
+import {nativeMatrix,sourceUnchanged} from './ydd-export.js';
+import {buildNativeMeshPreview} from './native-mesh-preview.js';
 import {visibleBounds,placePivot,pivotDelta,frameScene,placeImportedObj,moveToContext} from './scene-placement.js';
 import {serializeAdditions,additionTextures,joinToYdd} from './ydd-additions.js';
 import {parseYtd} from '../modules/vehicles/src/formats/ytd.js';
@@ -151,21 +152,8 @@ async function load(file,isPed=false,expectedSequence=null,prepareOnly=false) {
   const buffer=await file.arrayBuffer();let group;
   if(/\.glb$/i.test(file.name)) group=(await new GLTFLoader().parseAsync(buffer,'')).scene;
   else {
-    const doc=/\.yft$/i.test(file.name)?parseYft(buffer):parseYdd(buffer);group=new THREE.Group();
-    for(const d of doc.drawables) {
-      const drawable=new THREE.Group();drawable.name=d.name;group.add(drawable);
-      for(let lod=0;lod<d.lods.length;lod++) {
-        const lodGroup=new THREE.Group();lodGroup.name=`LOD ${d.lods[lod]}`;lodGroup.visible=lod===0;drawable.add(lodGroup);
-        d.readLod(lod).forEach((data,i)=> {
-          const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(data.positions,3));g.setAttribute('uv',new THREE.BufferAttribute(data.uvs,2));g.setIndex(new THREE.BufferAttribute(data.indices,1));
-          if(data.normals)g.setAttribute('normal',new THREE.BufferAttribute(data.normals,3));else g.computeVertexNormals();
-          if(!data.hasSkin&&d.skeletonPointer!=null)g.applyMatrix4(previewBindMatrix(doc.resource,d.skeletonPointer,data.boneIndex));
-          const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:isPed?0x708497:0xd07186,roughness:.8,side:THREE.DoubleSide}));
-          mesh.userData.diffuseName=d.shaders[data.shaderIndex]?.diffuseName;
-          mesh.name=`mesh_${i} · ${d.shaders[data.shaderIndex]?.diffuseName||'material '+data.shaderIndex}`;lodGroup.add(mesh);
-        });
-      }
-    }
+    const doc=/\.yft$/i.test(file.name)?parseYft(buffer):parseYdd(buffer);
+    group=buildNativeMeshPreview(doc,{color:isPed?0x708497:0xd07186});
   }
   group.name=(isPed?'Ped · ':'')+file.name;
   if(prepareOnly)return group;
