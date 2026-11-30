@@ -1,3 +1,4 @@
+import { ProjectionTool } from "../../../../src/projection/tool.js";
 import {
   LayerDocument,
   canvas,
@@ -46,6 +47,20 @@ export class AdvancedEditor {
     this.drag = null;
     this.pen = null;
     this.bindUI();
+    this.projection = new ProjectionTool(host.projectionBaker, {
+      getLayer: () => this.draft || this.doc.active,
+      getDocument: () => this.doc,
+      edit: (layer, patch, key) => {
+        if (layer === this.draft) {
+          Object.assign(layer, patch);
+          this.changed(false);
+        } else this.doc.edit(patch, key);
+      },
+      render: () => this.changed(false),
+      notify: host.notify,
+      show3D: () => host.view(false),
+    });
+    this.bindProjection();
     this.changed(false);
   }
   changed(dirty = true) {
@@ -58,7 +73,14 @@ export class AdvancedEditor {
     this.cancel();
     this.doc = doc;
     doc.onUpdate = (d) => this.changed(d);
+    this.bindProjection();
     this.changed(false);
+  }
+  bindProjection() {
+    this.doc.projectLayer = (layer, doc) => this.projection.image(layer, doc);
+  }
+  get movingProjection() {
+    return Boolean(this.drag?.layer?.projection || (this.drag?.type === "draft" && this.draft?.projection));
   }
   reset(base) {
     this.setDocument(new LayerDocument(base));
@@ -537,6 +559,8 @@ export class AdvancedEditor {
       : "Sem restrição de ilha.";
     $("#undo").disabled = !this.doc.undoStack.length;
     $("#redo").disabled = !this.doc.redoStack.length;
+    this.projection?.sync(this.tool === "text" || this.tool === "decal", l, Boolean(this.draft));
+    $(".right").classList.toggle("projected-layer", Boolean(l?.projection));
   }
   point(uv) {
     return { x: uv.x * this.doc.width, y: (1 - uv.y) * this.doc.height };
@@ -566,11 +590,14 @@ export class AdvancedEditor {
       return;
     }
     if (tool === "select") {
-      const l = this.doc.hit(p.x, p.y);
-      if (!l) return;
+      const active = this.doc.active;
+      const l = hit?.point && active?.projection && active.visible ? active : this.doc.hit(p.x, p.y);
+      if (!l || l.locked) return;
+      if (l.projection && !hit?.point) throw Error("Reposicione a projeção na vista 3D.");
       this.doc.select(l.id);
       this.doc.record();
       this.drag = { type: "move", start: p, x: l.x, y: l.y, layer: l };
+      if (l.projection) this.projection.start(l);
       return;
     }
     if (tool === "pen") {
@@ -587,6 +614,9 @@ export class AdvancedEditor {
         this.host.notify("Adicione uma imagem.");
         return;
       }
+      const anchor = this.draft?.projection || (!this.draft && this.projection.wantsPlacement())
+        ? this.projection.anchor(hit, this.draft?.projection)
+        : null;
       if (!this.draft) {
         const props =
           tool === "text"
@@ -603,6 +633,11 @@ export class AdvancedEditor {
           ...props,
           mask: this.doc.selection ? copy(this.doc.selection) : undefined,
         });
+      }
+      if (anchor && !this.draft.projection) this.projection.place(this.draft, anchor);
+      else if (anchor) {
+        this.draft.projection = { ...this.draft.projection, ...anchor };
+        this.projection.start(this.draft);
       }
       this.draft.x = p.x;
       this.draft.y = p.y;
@@ -633,8 +668,15 @@ export class AdvancedEditor {
     this.drag = { type: "paint", last: p };
     this.stroke(p, p, tool === "erase");
   }
-  move(uv) {
+  move(uv, hit) {
     if (!this.drag) return;
+    if (this.movingProjection) {
+      if (!hit?.point) return;
+      const layer = this.drag.type === "draft" ? this.draft : this.drag.layer;
+      this.projection.move(layer, hit);
+      this.changed(this.drag.type !== "draft");
+      return;
+    }
     const p = this.point(uv),
       d = this.drag;
     if (d.type === "move") {
@@ -743,6 +785,7 @@ export class AdvancedEditor {
     this.changed(true);
   }
   end() {
+    this.projection?.finish();
     if (this.drag?.type === "shape") this.apply(false);
     if (this.drag?.type === "node") {
       const l = this.drag.layer,
@@ -772,6 +815,7 @@ export class AdvancedEditor {
     this.syncUI();
   }
   apply(notify = true) {
+    if (!this.projection.finish()) return;
     if (!this.draft) {
       if (notify)
         this.host.notify("Posicione o texto ou a imagem antes de aplicar.");
@@ -795,6 +839,7 @@ export class AdvancedEditor {
     }
   }
   cancel() {
+    this.projection?.cancel();
     if (
       this.drag?.type === "paint" ||
       this.drag?.type === "move" ||
@@ -962,7 +1007,7 @@ export class AdvancedEditor {
       ctx.globalCompositeOperation = "source-over";
     }
     const l = this.draft || doc.active;
-    if (editable(l)) {
+    if (editable(l) && !l.projection) {
       ctx.save();
       ctx.translate(l.x, l.y);
       ctx.rotate(((l.rotation || 0) * Math.PI) / 180);

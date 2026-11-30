@@ -1,3 +1,5 @@
+import { UVProjectionBaker } from "../../../src/projection/uv-baker.js";
+import { prepareGltfPaint } from "../../../src/projection/gltf-paint.js";
 import {uvRegionBounds} from './editor/uv-regions.js';
 import {attachAssetBatch} from '../../../src/asset-batch.js';
 import "./style.css";
@@ -243,6 +245,7 @@ function refresh() {
       h = textureCanvas.height * scale;
     cctx.drawImage(textureCanvas, (c.width - w) / 2, (c.height - h) / 2, w, h);
   }
+  if (!showUV && editor?.projection.previewLayer) return;
   const uvCtx=$("#uv-view").getContext("2d");
   uvCtx.strokeStyle="rgba(255,255,255,.45)";uvCtx.lineWidth=.6;
   let totalFaces=0;model.traverse(mesh=>{if(mesh.isMesh&&!mesh.userData.editorHelper&&mesh.material.map===texture)totalFaces+=(mesh.geometry.index?.count??mesh.geometry.attributes.uv?.count??0)/3;});
@@ -301,6 +304,7 @@ function stageHit(event) {
     y: THREE.MathUtils.euclideanModulo(1 - hit.uv.y, 1) * textureHeight,
     mesh: hit.object,
     faceIndex: hit.faceIndex,
+    point: hit.point, object: hit.object, projectionFace: hit.face, camera,
     uvBounds:$("#protect-uv-regions").checked?uvRegionBounds(hit.object.geometry,size,textureHeight):null,
   };
 }
@@ -356,6 +360,8 @@ const readImage = (file) =>
     image.src = url;
   });
 editor = new WorkspaceEditor({
+  show3D: () => view(false),
+  projectionBaker: new UVProjectionBaker(renderer, () => model, (mesh) => mesh.material.map === texture),
   output: textureCanvas,
   sceneCanvas: $("#scene"),
   uvCanvas: $("#uv-view"),
@@ -532,6 +538,7 @@ const download = (name, blob) => {
 $("#export").onclick = () => {
   if(editor.adjustmentDialog)return toast('Aplique ou cancele o ajuste de cor antes de exportar.');
   editor.finishPath();
+  if (!editor.projection.finish()) return;
   textureCanvas.toBlob(
     (blob) =>
       download(
@@ -623,26 +630,19 @@ function installModel(imported, name, native = false) {
   material.wireframe = false;
   $("#reset-view").click();
 }
-function loadModel(buffer, name) {
+let gltfFileUVs = false, gltfEmbeddedMaterials = false;
+function loadModel(buffer, name, { fileUVs = true, embedded = true } = {}) {
   return new Promise((resolve, reject) =>
     new GLTFLoader().parse(
       buffer,
       "",
       (gltf) => {
         try {
-          let count = 0,
-            missing = false;
-          gltf.scene.traverse((m) => {
-            if (m.isMesh) {
-              count++;
-              if (!m.geometry.attributes.uv) missing = true;
-              m.material = material;
-            }
-          });
-          if (!count || missing)
-            throw Error("O modelo precisa conter malhas com coordenadas UV.");
+          const paint = prepareGltfPaint(gltf, material, { fileUVs, embedded });
           installModel(gltf.scene, name);
-          resolve();
+          gltfFileUVs = fileUVs;
+          gltfEmbeddedMaterials = !!paint.source;
+          resolve(paint);
         } catch (err) {
           reject(err);
         }
@@ -813,7 +813,8 @@ function selectTexture(key, { flush = true } = {}) {
     `${entry.formatName} · ${entry.width} × ${entry.height} · ${entry.levels} mipmap(s). O histórico é separado a cada troca de textura.`;
   $("#export-native").disabled = false;
   updateNativeMaterials();
-  refresh();
+  if (editor.doc.layers.some((layer) => layer.projection)) editor.render();
+  else refresh();
 }
 function resetMaterialOptions() {
   const select = $("#material-select");
@@ -951,6 +952,7 @@ $("#bind-texture").onclick = () => {
       );
   });
   updateNativeMaterials();
+  if (editor.doc.layers.some((layer) => layer.projection)) editor.render();
   changed = true;
   toast(
     "Textura vinculada. Pinte sobre as superfícies que usam a textura selecionada.",
@@ -960,6 +962,7 @@ $("#drawable-select").onchange = (e) => {
   try {
     cancelDecal();
     buildNativeModel(nativeModel, Number(e.target.value), 0);
+    if (editor.doc.layers.some((layer) => layer.projection)) editor.render();
     changed = true;
   } catch (err) {
     e.target.value = String(nativeModelIndex);
@@ -970,6 +973,7 @@ $("#lod-select").onchange = (e) => {
   try {
     cancelDecal();
     buildNativeModel(nativeModel, nativeModelIndex, Number(e.target.value));
+    if (editor.doc.layers.some((layer) => layer.projection)) editor.render();
     changed = true;
   } catch (err) {
     e.target.value = String(nativeLodIndex);
@@ -1021,6 +1025,7 @@ $("#export-native").onclick = async () => {
   editor.finishPath();
   if (!nativeTextures || editor.hasPending)
     return toast("Conclua a operação atual antes de exportar.");
+  if (!editor.projection.finish()) return;
   const button = $("#export-native");
   button.disabled = true;
   button.textContent = "Preparando arquivo…";
@@ -1087,6 +1092,7 @@ $("#export-native").onclick = async () => {
 $("#save-project").onclick = () => {
   if(editor.adjustmentDialog)return toast('Aplique ou cancele o ajuste de cor antes de salvar o projeto.');
   editor.finishPath();
+  if (!editor.projection.finish()) return;
   flushTexture();
   const project = {
     format: "godoy-cloth",
@@ -1097,6 +1103,8 @@ $("#save-project").onclick = () => {
     base: base.toDataURL("image/png"),
     model: modelSource ? bufferToBase64(modelSource) : null,
     modelName: modelFilename,
+    gltfFileUVs,
+    gltfEmbeddedMaterials,
     modelFormat: nativeModel ? "ydd" : "gltf",
     drawableIndex: nativeModelIndex,
     lodIndex: nativeLodIndex,
@@ -1218,7 +1226,10 @@ async function restoreProject(p) {
       p.modelName || "Modelo YDD",
     );
   else if (modelBuffer) {
-    await loadModel(modelBuffer, p.modelName || "Modelo importado");
+    await loadModel(modelBuffer, p.modelName || "Modelo importado", {
+      fileUVs: p.gltfFileUVs === true,
+      embedded: p.gltfEmbeddedMaterials === true,
+    });
     nativeModel = null;
     $("#native-model-controls").classList.add("hidden");
   } else {
@@ -1343,15 +1354,23 @@ $("#model-file").onchange = async (e) => {
         "YDD aberto diretamente. Abra o YTD correspondente para aplicar as texturas.",
       );
     } else {
-      await loadModel(buffer, file.name);
+      const paint = await loadModel(buffer, file.name, { embedded: !nativeTextures });
       nativeModel = null;
+      if (paint.source) {
+        resizeTexture(paint.source.width, paint.source.height);
+        baseCtx.drawImage(paint.source, 0, 0);
+        editor.setDocument(LayerDocument.fromCanvas(base));
+        $("#texture-name").textContent = "Textura diffuse do GLB";
+      }
       $("#native-model-controls").classList.add("hidden");
       modelSource = buffer;
       modelFilename = file.name;
       updateNativeMaterials();
-      toast(
-        "Modelo carregado. Use uma textura correspondente ao UV dessa roupa.",
-      );
+      toast(paint.source
+        ? paint.otherMaterials
+          ? "Textura diffuse do GLB aberta. Os materiais com outras texturas continuam usando seus mapas originais."
+          : "Modelo e textura diffuse do GLB carregados."
+        : "Modelo carregado. Use uma textura correspondente ao UV.");
     }
     changed = true;
   } catch (err) {

@@ -1,3 +1,5 @@
+import { validateProjection } from "../../../../src/projection/frame.js";
+import { setTextPaint, textStamp } from "../../../../src/projection/text-stamp.js";
 import {adjustRgba,normalizeAdjustment} from './color-adjustment.js';
 const MAX_LAYERS = 48;
 const MAX_PIXELS = 64 * 1024 * 1024;
@@ -320,9 +322,38 @@ export class LayerDocument {
   font(layer) {
     return `${layer.italic ? "italic " : ""}${layer.bold ? "bold " : ""}${layer.fontSize}px "${layer.fontFamily}", Arial, sans-serif`;
   }
+  textLayout(ctx, layer) {
+    const font = this.font(layer);
+    ctx.font = font;
+    const lines = String(layer.text).split("\n");
+    const lineHeight = layer.fontSize * 1.2;
+    const width = Math.max(10, ...lines.map((line) => ctx.measureText(line).width)) + layer.strokeWidth * 2;
+    return {
+      width, height: lines.length * lineHeight,
+      draw(ctx) {
+        setTextPaint(ctx, layer);
+        ctx.font = font;
+        ctx.textAlign = layer.align;
+        ctx.textBaseline = "middle";
+        const x = layer.align === "left" ? -width / 2 : layer.align === "right" ? width / 2 : 0;
+        lines.forEach((line, i) => {
+          const y = (i - (lines.length - 1) / 2) * lineHeight;
+          if (layer.strokeWidth > 0) ctx.strokeText(line, x, y);
+          ctx.fillText(line, x, y);
+        });
+      },
+    };
+  }
+  projectionSource(layer) {
+    if (layer.type === "image") return layer.image;
+    if (layer.type === "text") return textStamp(layer, this.font(layer), (ctx) => this.textLayout(ctx, layer));
+    return null;
+  }
   raw(layer) {
     if (layer.type === "raster" && !layer.clip?.length) return layer.bitmap;
-    if (layer.cached) return layer.cached;
+    const baked = layer.projection && this.projectLayer?.(layer, this);
+    if (layer.projection && !layer.clip?.length) return baked || canvas(1, 1);
+    if (!layer.projection && layer.cached) return layer.cached;
     const raw = canvas(this.width, this.height),
       ctx = raw.getContext("2d");
     ctx.save();
@@ -330,7 +361,9 @@ export class LayerDocument {
       traceMask(ctx, layer.clip, this.width, this.height);
       ctx.clip();
     }
-    if (layer.type === "raster") {
+    if (layer.projection) {
+      if (baked) ctx.drawImage(baked, 0, 0, this.width, this.height);
+    } else if (layer.type === "raster") {
       ctx.drawImage(layer.bitmap, 0, 0);
     } else {
       ctx.translate(layer.x, layer.y);
@@ -345,25 +378,7 @@ export class LayerDocument {
       ctx.shadowBlur = layer.shadowBlur;
       ctx.shadowOffsetX = layer.shadowX;
       ctx.shadowOffsetY = layer.shadowY;
-      if (layer.type === "text") {
-        ctx.font = this.font(layer);
-        ctx.textAlign = layer.align;
-        ctx.textBaseline = "middle";
-        const lines = String(layer.text).split("\n"),
-          h = layer.fontSize * 1.2,
-          d = this.dimensions(layer),
-          x =
-            layer.align === "left"
-              ? -d.width / 2
-              : layer.align === "right"
-                ? d.width / 2
-                : 0;
-        lines.forEach((line, i) => {
-          const y = (i - (lines.length - 1) / 2) * h;
-          if (layer.strokeWidth > 0) ctx.strokeText(line, x, y);
-          ctx.fillText(line, x, y);
-        });
-      }
+      if (layer.type === "text") this.textLayout(ctx, layer).draw(ctx);
       if (layer.type === "image" && layer.image)
         ctx.drawImage(
           layer.image,
@@ -426,7 +441,7 @@ export class LayerDocument {
       }
     }
     ctx.restore();
-    if (this.layers.filter((l) => l.cached).length < 6) layer.cached = raw;
+    if (!layer.projection && this.layers.filter((l) => l.cached).length < 6) layer.cached = raw;
     return raw;
   }
   renderTo(output,preview=null) {
@@ -441,18 +456,17 @@ export class LayerDocument {
       ctx.globalAlpha = layer.opacity / 100;
       ctx.globalCompositeOperation = layer.blend;
       ctx.filter = `brightness(${layer.brightness}%) contrast(${layer.contrast}%)`;
-      ctx.drawImage(this.raw(layer), 0, 0);
+      ctx.drawImage(this.raw(layer), 0, 0, this.width, this.height);
       ctx.restore();
     }
   }
   pick(x, y) {
     for (const layer of [...this.layers].reverse()) {
       if (layer.locked || !layer.visible || layer.opacity === 0||layer.type==='adjustment') continue;
-      if (
-        this.raw(layer)
-          .getContext("2d", { willReadFrequently: true })
-          .getImageData(Math.floor(x), Math.floor(y), 1, 1).data[3] > 8
-      )
+      const raw = this.raw(layer);
+      if (raw.getContext("2d", { willReadFrequently: true }).getImageData(
+        Math.floor(x * raw.width / this.width), Math.floor(y * raw.height / this.height), 1, 1,
+      ).data[3] > 8)
         return layer;
     }
     return null;
@@ -510,6 +524,7 @@ export class LayerDocument {
       ids.add(p.id);
       const props = {
         ...p,
+        projection: ["image", "text"].includes(p.type) ? validateProjection(p.projection) : undefined,
         name: String(p.name || "Camada").slice(0, 120),
         opacity: number(p.opacity, 100, 0, 100),
         brightness: number(p.brightness, 100, 0, 300),

@@ -1,9 +1,39 @@
+import { validateProjection } from "../../../../src/projection/frame.js";
+import { setTextPaint, textStamp } from "../../../../src/projection/text-stamp.js";
 const clamp = (n, a, b) => Math.max(a, Math.min(b, Number(n) || 0));
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 function reverseCharacters(line) {
   return Array.from(graphemes.segment(line), ({ segment }) => segment)
     .reverse()
     .join("");
+}
+function textFont(layer) {
+  const size = clamp(layer.fontSize, 12, 512);
+  return `${layer.bold ? "bold " : ""}${size}px ${layer.font === "monospace" ? "monospace" : JSON.stringify(layer.font || "Arial")}`;
+}
+function textLayout(ctx, layer) {
+  const fontSize = clamp(layer.fontSize, 12, 512), font = textFont(layer);
+  ctx.font = font;
+  const lines = String(layer.text || "").slice(0, 500).split("\n")
+    .map((line) => layer.reverseText ? reverseCharacters(line) : line);
+  const width = Math.max(1, ...lines.map((line) => ctx.measureText(line).width));
+  const height = lines.length * fontSize * 1.25;
+  return {
+    width, height,
+    draw(ctx) {
+      ctx.font = font;
+      ctx.textBaseline = "top";
+      setTextPaint(ctx, {
+        ...layer, shadowBlur: clamp(layer.shadowBlur, 0, 100),
+        shadowX: clamp(layer.shadowX, -200, 200), shadowY: clamp(layer.shadowY, -200, 200),
+      });
+      lines.forEach((line, i) => {
+        const x = -width / 2, y = -height / 2 + i * fontSize * 1.25;
+        if (layer.strokeWidth > 0) ctx.strokeText(line, x, y);
+        ctx.fillText(line, x, y);
+      });
+    },
+  };
 }
 export function objectDimensions(layer) {
   const width = layer.width || 1,
@@ -224,13 +254,21 @@ export class LayerDocument {
       );
     return l;
   }
+  projectionSource(layer) {
+    if (layer.type === "image") return layer.canvas;
+    if (layer.type === "text") return textStamp(layer, textFont(layer), (ctx) => textLayout(ctx, layer));
+    return null;
+  }
   // Draw all effects on a temporary bitmap so blend/opacity apply per layer.
   drawLayer(target, l) {
     if (!l.visible) return;
     const c = this.scratch.getContext("2d");
     c.clearRect(0, 0, this.width, this.height);
     c.save();
-    if (l.type === "raster") c.drawImage(l.canvas, 0, 0);
+    if (l.projection) {
+      const baked = this.projectLayer?.(l, this);
+      if (baked) c.drawImage(baked, 0, 0, this.width, this.height);
+    } else if (l.type === "raster") c.drawImage(l.canvas, 0, 0);
     else {
       c.translate(l.x, l.y);
       c.rotate(((l.rotation || 0) * Math.PI) / 180);
@@ -240,33 +278,15 @@ export class LayerDocument {
       c.lineJoin = "round";
       c.lineCap = "round";
       if (l.type === "text") {
-        const fontSize = clamp(l.fontSize, 12, 512),
-          font = `${l.bold ? "bold " : ""}${fontSize}px ${l.font === "monospace" ? "monospace" : JSON.stringify(l.font || "Arial")}`;
-        c.font = font;
-        c.textBaseline = "top";
-        const lines = String(l.text || "")
-          .slice(0, 500)
-          .split("\n")
-          .map((line) => l.reverseText ? reverseCharacters(line) : line);
-        const width = Math.max(1, ...lines.map((t) => c.measureText(t).width)),
-          height = lines.length * fontSize * 1.25;
-        l.width = width;
-        l.height = height;
+        const layout = textLayout(c, l);
+        l.width = layout.width;
+        l.height = layout.height;
         const dimensions = objectDimensions(l);
         c.scale(
-          (dimensions.width / width) * (l.flipX ? -1 : 1),
-          (dimensions.height / height) * (l.flipY ? -1 : 1),
+          (dimensions.width / layout.width) * (l.flipX ? -1 : 1),
+          (dimensions.height / layout.height) * (l.flipY ? -1 : 1),
         );
-        c.shadowColor = l.shadowColor || "#000000";
-        c.shadowBlur = clamp(l.shadowBlur, 0, 100);
-        c.shadowOffsetX = clamp(l.shadowX, -200, 200);
-        c.shadowOffsetY = clamp(l.shadowY, -200, 200);
-        lines.forEach((text, i) => {
-          const x = -width / 2,
-            y = -height / 2 + i * fontSize * 1.25;
-          if (l.strokeWidth > 0) c.strokeText(text, x, y);
-          c.fillText(text, x, y);
-        });
+        layout.draw(c);
       } else if (l.type === "image") {
         c.scale(l.flipX ? -1 : 1, l.flipY ? -1 : 1);
         c.drawImage(l.canvas, -l.width / 2, -l.height / 2, l.width, l.height);
@@ -362,6 +382,13 @@ export class LayerDocument {
   hit(x, y) {
     for (const l of [...this.layers].reverse()) {
       if (!l.visible || l.type === "raster") continue;
+      if (l.projection) {
+        const baked = this.projectLayer?.(l, this);
+        if (baked?.getContext("2d").getImageData(
+          Math.floor(x * baked.width / this.width), Math.floor(y * baked.height / this.height), 1, 1,
+        ).data[3] > 8) return l;
+        continue;
+      }
       const a = (-(l.rotation || 0) * Math.PI) / 180,
         dx = x - l.x,
         dy = y - l.y,
@@ -483,6 +510,7 @@ export class LayerDocument {
         throw Error("Curva inválida.");
       const l = {
         ...raw,
+        projection: ["image", "text"].includes(raw.type) ? validateProjection(raw.projection) : undefined,
         canvas: raw.canvas ? await imageCanvas(raw.canvas) : undefined,
         mask: raw.mask ? await imageCanvas(raw.mask) : undefined,
       };

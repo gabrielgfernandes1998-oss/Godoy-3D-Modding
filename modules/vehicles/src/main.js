@@ -1,3 +1,5 @@
+import { UVProjectionBaker } from "../../../src/projection/uv-baker.js";
+import { prepareGltfPaint } from "../../../src/projection/gltf-paint.js";
 import {attachAssetBatch} from '../../../src/asset-batch.js';
 import { CameraPan, isEditingField } from "./editor/camera-pan.js";
 import brandLogo from "../assets/logo.png";
@@ -279,7 +281,10 @@ function sceneHit(event) {
     THREE.MathUtils.euclideanModulo(uv.x, 1),
     THREE.MathUtils.euclideanModulo(uv.y, 1),
   );
-  return { uv, mesh: first.object, face: first.faceIndex };
+  return {
+    uv, mesh: first.object, face: first.faceIndex,
+    point: first.point, object: first.object, projectionFace: first.face, camera,
+  };
 }
 function sampleColor(uv) {
   const x = Math.max(0, Math.min(size - 1, Math.floor(uv.x * size))),
@@ -324,8 +329,12 @@ for (const surface of [$("#scene"), $("#uv-view")]) {
   surface.addEventListener("pointermove", (e) => {
     if (!painting) return;
     try {
-      const hit = coordinates(e);
-      if (hit?.uv) editor.move(hit.uv);
+      const move = () => {
+        const hit = coordinates(e);
+        if (hit?.uv) editor.move(hit.uv, hit);
+      };
+      if (editor.movingProjection) editor.projection.queue(() => editor.attempt(move));
+      else move();
     } catch (err) {
       toast(err.message);
     }
@@ -456,6 +465,7 @@ const download = (name, blob) => {
 $("#export").onclick = () => {
   if (editor?.pending())
     return toast("Conclua ou cancele a criação atual antes de exportar.");
+  if (!editor.projection.finish()) return;
   textureCanvas.toBlob(
     (blob) =>
       download(
@@ -580,26 +590,19 @@ function installModel(imported, name, native = false, points = []) {
   material.wireframe = false;
   $("#reset-view").click();
 }
-function loadModel(buffer, name) {
+let gltfFileUVs = false, gltfEmbeddedMaterials = false;
+function loadModel(buffer, name, { fileUVs = true, embedded = true } = {}) {
   return new Promise((resolve, reject) =>
     new GLTFLoader().parse(
       buffer,
       "",
       (gltf) => {
         try {
-          let count = 0,
-            missing = false;
-          gltf.scene.traverse((m) => {
-            if (m.isMesh) {
-              count++;
-              if (!m.geometry.attributes.uv) missing = true;
-              m.material = material;
-            }
-          });
-          if (!count || missing)
-            throw Error("O modelo precisa conter malhas com coordenadas UV.");
-          installModel(gltf.scene, name, false, pointsFromScene(gltf.scene));
-          resolve();
+          const paint = prepareGltfPaint(gltf, material, { fileUVs, embedded });
+          installModel(gltf.scene, name);
+          gltfFileUVs = fileUVs;
+          gltfEmbeddedMaterials = !!paint.source;
+          resolve(paint);
         } catch (err) {
           reject(err);
         }
@@ -788,8 +791,8 @@ function selectTexture(key, { flush = true } = {}) {
   $("#native-texture-info").textContent =
     `${entry.formatName} · ${entry.width} × ${entry.height} · ${entry.levels} mipmap(s). Camadas e histórico pertencem a esta textura.`;
   $("#export-native").disabled = false;
-  refresh();
   updateNativeMaterials();
+  refresh();
 }
 function resetMaterialOptions() {
   const select = $("#material-select");
@@ -860,6 +863,7 @@ function editLivery(action, image, expectedKey = activeKey) {
   const set = activeLiverySet();
   if (!set || activeKey !== expectedKey || editor.pending())
     throw Error("Selecione a livery e conclua a ferramenta ativa antes de alterar o YTD.");
+  if (!editor.projection.finish()) return;
   const { active, variants, first } = set;
   const removed = action === "remove";
   if (removed && variants.length < 2) throw Error("Mantenha ao menos uma livery.");
@@ -1111,6 +1115,7 @@ $("#bind-texture").onclick = () => {
       );
   });
   updateNativeMaterials();
+  if (editor.doc.layers.some((layer) => layer.projection)) editor.changed(false);
   changed = true;
   toast(
     "Textura vinculada. Pinte sobre as superfícies que usam a textura selecionada.",
@@ -1120,6 +1125,7 @@ $("#drawable-select").onchange = (e) => {
   try {
     cancelDecal();
     buildNativeModel(nativeModel, Number(e.target.value), 0);
+    if (editor.doc.layers.some((layer) => layer.projection)) editor.changed(false);
     changed = true;
   } catch (err) {
     e.target.value = String(nativeModelIndex);
@@ -1130,6 +1136,7 @@ $("#lod-select").onchange = (e) => {
   try {
     cancelDecal();
     buildNativeModel(nativeModel, nativeModelIndex, Number(e.target.value));
+    if (editor.doc.layers.some((layer) => layer.projection)) editor.changed(false);
     changed = true;
   } catch (err) {
     e.target.value = String(nativeLodIndex);
@@ -1178,6 +1185,7 @@ function mipPixels(canvas, entry) {
 $("#export-native").onclick = async () => {
   if (!nativeTextures || editor?.pending())
     return toast("Conclua ou cancele a criação atual antes de exportar.");
+  if (!editor.projection.finish()) return;
   const button = $("#export-native");
   button.disabled = true;
   button.textContent = "Preparando arquivo…";
@@ -1245,6 +1253,7 @@ $("#export-native").onclick = async () => {
 $("#save-project").onclick = async () => {
   if (editor?.pending())
     return toast("Conclua ou cancele a criação atual antes de salvar.");
+  if (!editor.projection.finish()) return;
   flushTexture();
   const project = {
     format: "paintfive",
@@ -1260,6 +1269,8 @@ $("#save-project").onclick = async () => {
     base: base.toDataURL("image/png"),
     model: modelSource ? bufferToBase64(modelSource) : null,
     modelName: modelFilename,
+    gltfFileUVs,
+    gltfEmbeddedMaterials,
     modelFormat: nativeModel ? nativeModel.format || "ydd" : "gltf",
     drawableIndex: nativeModelIndex,
     lodIndex: nativeLodIndex,
@@ -1397,7 +1408,10 @@ async function restoreProject(p) {
       p.modelName || "Modelo YDD",
     );
   else if (modelBuffer) {
-    await loadModel(modelBuffer, p.modelName || "Modelo importado");
+    await loadModel(modelBuffer, p.modelName || "Modelo importado", {
+      fileUVs: p.gltfFileUVs === true,
+      embedded: p.gltfEmbeddedMaterials === true,
+    });
     nativeModel = null;
     $("#native-model-controls").classList.add("hidden");
   } else {
@@ -1536,8 +1550,14 @@ $("#model-file").onchange = async (e) => {
         "Modelo aberto. Abra o YTD correspondente para aplicar as texturas.",
       );
     } else {
-      await loadModel(buffer, file.name);
+      const paint = await loadModel(buffer, file.name, { embedded: !nativeTextures });
       nativeModel = null;
+      if (paint.source) {
+        resizeTexture(paint.source.width, paint.source.height);
+        baseCtx.drawImage(paint.source, 0, 0);
+        editor.reset(base);
+        $("#texture-name").textContent = "Textura diffuse do GLB";
+      }
       liveryVariations = null;
       syncLiveryControls();
       $("#native-model-controls").classList.add("hidden");
@@ -1545,9 +1565,11 @@ $("#model-file").onchange = async (e) => {
       modelFilename = file.name;
       playableSeatExport.reset();
       updateNativeMaterials();
-      toast(
-        "Modelo carregado. Use uma textura correspondente ao UV dessa viatura.",
-      );
+      toast(paint.source
+        ? paint.otherMaterials
+          ? "Textura diffuse do GLB aberta. Os materiais com outras texturas continuam usando seus mapas originais."
+          : "Modelo e textura diffuse do GLB carregados."
+        : "Modelo carregado. Use uma textura correspondente ao UV.");
     }
     changed = true;
   } catch (err) {
@@ -1631,6 +1653,7 @@ function legacyDocument(image, original) {
   return doc;
 }
 editor = new AdvancedEditor({
+  projectionBaker: new UVProjectionBaker(renderer, () => model, (mesh) => mesh.material.map === texture),
   textureCanvas,
   ctx,
   notify: toast,

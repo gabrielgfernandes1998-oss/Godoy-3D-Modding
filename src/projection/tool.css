@@ -1,0 +1,64 @@
+.projection-panel label {
+  display: block;
+  margin: 6px 0;
+  color: #b9bac2;
+  font-size: 11px;
+}
+.projection-panel input[type=number], .projection-panel select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 5px;
+  padding: 6px;
+  border: 1px solid #3c4148;
+  border-radius: 4px;
+  color: #eee;
+  background: #24262b;
+}
+.projection-panel fieldset {
+  min-width: 0;
+  margin: 10px 0 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.projection-panel legend, .projection-panel summary {
+  font-size: 11px;
+}
+.projection-panel input[type=range] {
+  width: 100%;
+  margin-bottom: 8px;
+}
+.projection-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+.projection-panel .projection-check {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.projection-status {
+  color: #efbd83;
+}
+/* These UV-only fields have counterparts in the projection panel. */
+.projected-layer #transform-panel #object-x,
+.projected-layer #transform-panel #object-y,
+.projected-layer #transform-panel #scale,
+.projected-layer #transform-panel #rotation,
+.projected-layer #transform-panel .object-size,
+.projected-layer #transform-panel .field-grid:has(#object-x),
+.projected-layer #transform-panel label:has(#object-x, #object-y, #scale, #rotation),
+.projected-layer .object-controls,
+.projected-layer #text-panel .checks:has(#text-flip-x),
+.projected-layer .image-scale,
+.projected-layer .text-controls .transform-title,
+.projected-layer .text-controls .transform-title ~ .label-row:not(:has(#text-reverse)),
+.projected-layer .text-controls .transform-title ~ input[type=range] {
+  display: none;
+}
+
+.projection-panel [hidden] {
+  display: none;
+}

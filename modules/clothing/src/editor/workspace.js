@@ -1,3 +1,4 @@
+import { ProjectionTool } from "../../../../src/projection/tool.js";
 import {patternPixels} from "./brush-pattern.js";
 import {openSelectionAdjustment} from './selection-adjustment.js';
 import {
@@ -32,13 +33,23 @@ export class WorkspaceEditor {
     this.busy = false;
     this.propertyEdit = null;
     this.bindUI();
+    this.projection = new ProjectionTool(options.projectionBaker, {
+      getLayer: () => this.doc?.active,
+      getDocument: () => this.doc,
+      edit: (_layer, patch, _key, record) => this.doc.update(patch, record),
+      render: () => this.render(),
+      notify: options.toast,
+      show3D: options.show3D,
+    });
     for (const stage of [options.sceneCanvas, options.uvCanvas]) {
       stage.addEventListener("pointerdown", (e) =>
         this.safe(() => this.down(e)),
       );
-      stage.addEventListener("pointermove", (e) =>
-        this.safe(() => this.move(e)),
-      );
+      stage.addEventListener("pointermove", (e) => {
+        const move = () => this.safe(() => this.move(e));
+        if (this.gesture?.layer.projection) this.projection.queue(move);
+        else move();
+      });
       stage.addEventListener("pointerup", (e) => this.safe(() => this.up(e)));
       stage.addEventListener("pointercancel", () => this.cancelGesture());
       stage.addEventListener("lostpointercapture", () => {
@@ -68,6 +79,7 @@ export class WorkspaceEditor {
     this.doc = doc;
     doc.onChange = () => this.o.changed();
     doc.onRender = () => this.render();
+    doc.projectLayer = (layer, document) => this.projection.image(layer, document);
     this.o.selection?.(doc.selection, null);
     this.render();
     this.sync();
@@ -413,14 +425,16 @@ export class WorkspaceEditor {
       const l = this.doc.active;
       const handle =
         event.currentTarget === this.o.uvCanvas ? this.pathHandle(x, y) : null;
-      const picked = handle ? l : this.doc.pick(x, y);
+      const picked = handle || (p.point && l?.projection && l.visible) ? l : this.doc.pick(x, y);
       if (picked) this.doc.activeId = picked.id;
       const selected = this.doc.active;
       if (!editable(selected) || selected.locked) {
         this.sync();
         return;
       }
+      if (selected.projection && !p.point) throw Error("Reposicione a projeção na vista 3D.");
       this.doc.checkpoint();
+      if (selected.projection) this.projection.start(selected);
       this.gesture = {
         kind: handle ? "handle" : "move",
         layer: selected,
@@ -433,11 +447,15 @@ export class WorkspaceEditor {
       return;
     }
     if (this.tool === "decal" || this.tool === "text") {
+      const prior = this.tool === "decal" && !this.pendingImage ? this.doc.active : null;
+      const anchor = prior?.projection || this.projection.wantsPlacement()
+        ? this.projection.anchor(p, prior?.projection)
+        : null;
       let layer;
       if (this.tool === "decal") {
         if (!this.pendingImage) {
           const active = this.doc.active;
-          if (active?.type !== "image") return;
+          if (active?.type !== "image" || active.locked) return;
           this.doc.checkpoint();
           layer = active;
         } else {
@@ -465,6 +483,11 @@ export class WorkspaceEditor {
       } else {
         this.doc.checkpoint();
         layer = this.doc.add("text", { ...this.style("text"), x, y }, false);
+      }
+      if (anchor && !layer.projection) this.projection.place(layer, anchor);
+      else if (anchor) {
+        layer.projection = { ...layer.projection, ...anchor };
+        this.projection.start(layer);
       }
       layer.x = x;
       layer.y = y;
@@ -556,6 +579,12 @@ export class WorkspaceEditor {
     }
     const g = this.gesture,
       l = g.layer;
+    if (l.projection) {
+      if (!p.point) return;
+      this.projection.move(l, p);
+      this.doc.changed(l);
+      return;
+    }
     if (g.kind === "paint") {
       this.stroke(p);
       return;
@@ -607,6 +636,7 @@ export class WorkspaceEditor {
     this.doc.changed(l);
   }
   up() {
+    this.projection.finish();
     if (!this.gesture) return;
     const kind = this.gesture.kind;
     this.gesture = null;
@@ -619,6 +649,7 @@ export class WorkspaceEditor {
       this.gesture = null;
       this.o.navigation(true);
     }
+    this.projection?.finish();
     return false;
   }
   finishPath() {
@@ -823,7 +854,7 @@ export class WorkspaceEditor {
       ctx.stroke();
     }
     const layer = this.doc.active;
-    if (editable(layer) && layer.visible) {
+    if (editable(layer) && layer.visible && !layer.projection) {
       const d = this.doc.dimensions(layer);
       ctx.save();
       ctx.translate(layer.x, layer.y);
@@ -960,6 +991,8 @@ export class WorkspaceEditor {
       ),
     );
     $("#bucket-panel").classList.toggle("hidden", this.tool !== "bucket");
+    this.projection?.sync(this.tool === "text" || this.tool === "decal", l, this.gesture?.kind === "place");
+    $(".right").classList.toggle("projected-layer", Boolean(l?.projection));
     $(".decal-controls").classList.toggle(
       "hidden",
       !(this.tool === "decal" || l?.type === "image"),
