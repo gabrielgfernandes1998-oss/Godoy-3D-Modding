@@ -58,7 +58,9 @@ export class AdvancedEditor {
       },
       render: () => this.changed(false),
       notify: host.notify,
+      getCamera: host.getCamera,
       show3D: () => host.view(false),
+      activateMove: () => host.setTool("select"),
     });
     this.bindProjection();
     this.changed(false);
@@ -566,6 +568,7 @@ export class AdvancedEditor {
     return { x: uv.x * this.doc.width, y: (1 - uv.y) * this.doc.height };
   }
   begin(uv, hit) {
+    if (this.projection.convert(hit)) return;
     const p = this.point(uv),
       tool = this.tool;
     if (tool === "island") {

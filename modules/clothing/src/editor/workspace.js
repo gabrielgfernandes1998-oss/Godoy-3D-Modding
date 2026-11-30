@@ -36,10 +36,12 @@ export class WorkspaceEditor {
     this.projection = new ProjectionTool(options.projectionBaker, {
       getLayer: () => this.doc?.active,
       getDocument: () => this.doc,
+      getCamera: options.getCamera,
       edit: (_layer, patch, _key, record) => this.doc.update(patch, record),
       render: () => this.render(),
       notify: options.toast,
       show3D: options.show3D,
+      activateMove: () => this.setTool("move"),
     });
     for (const stage of [options.sceneCanvas, options.uvCanvas]) {
       stage.addEventListener("pointerdown", (e) =>
@@ -287,6 +289,7 @@ export class WorkspaceEditor {
     return this.fonts.map(({ face, ...font }) => font);
   }
   setTool(tool) {
+    if (tool !== this.tool) this.projection?.cancelConversion();
     if (this.pendingPath && tool !== "pen") this.finishPath();
     this.tool = tool;
     document
@@ -388,6 +391,7 @@ export class WorkspaceEditor {
     const p = this.o.hit(event);
     if (!p) return;
     event.preventDefault();
+    if (this.projection.convert(p)) return;
     const { x, y } = p;
     if (this.tool === "eyedropper") {
       const rgba = this.o.output
@@ -649,6 +653,7 @@ export class WorkspaceEditor {
       this.gesture = null;
       this.o.navigation(true);
     }
+    this.projection?.cancelConversion();
     this.projection?.finish();
     return false;
   }

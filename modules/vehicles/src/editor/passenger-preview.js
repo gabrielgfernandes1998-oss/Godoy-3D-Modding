@@ -1,6 +1,6 @@
 import { AnimationMixer, Box3, Group, LoadingManager, Vector3, MathUtils } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { readPed } from "../../../../src/ped-library.js";
+import { readPed, rememberPedModel, rememberPedSkeleton } from "../../../../src/ped-library.js";
 import { buildNativeMeshPreview } from "../../../../src/native-mesh-preview.js";
 import { parseYdd } from "../formats/ydd.js";
 
@@ -53,10 +53,11 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
     <legend>Prévia do personagem</legend>
     <label>PED cadastrado<select id="ped-preview-library" class="full">
       <option value="">Selecionar PED…</option>
-      <option value="male">Masculino</option>
-      <option value="female">Feminino</option>
+      <option value="male">Masculino · mp_m_freemode_01</option>
+      <option value="female">Feminino · mp_f_freemode_01</option>
     </select></label>
-    <button id="ped-preview-reload" type="button" class="full">Recarregar da biblioteca</button>
+    <button id="ped-preview-reload" type="button" class="full">Recarregar PED</button>
+    <p class="help" id="ped-preview-seat-hint">Selecione ou adicione um ponto de assento para visualizar o PED na viatura.</p>
     <label class="label-row">Mostrar no assento selecionado<input id="ped-preview-show" type="checkbox" checked></label>
     <label>Animação do PED<select id="ped-preview-clip" class="full"></select></label>
     <p class="help" id="ped-preview-status" role="status"></p>
@@ -69,11 +70,12 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
       <label>Inclinação Z (°)<input id="ped-preview-rz" type="number" min="-360" max="360" step="1"></label>
     </div>
     <button id="ped-preview-reset" type="button" class="full">Zerar ajuste da prévia</button>
-    <p class="help">A prévia usa o PED de referência salvo em Malhas ou no Conversor. A posição exportada do assento é a do marcador no 3D.</p>`;
+    <p class="help">A prévia usa a biblioteca do Pack de roupas, de Malhas e do Conversor. A posição exportada do assento é a do marcador no 3D.</p>`;
   const seatPanel = document.querySelector("#seat-editor");
   seatPanel.after(panel);
   const $ = (id) => panel.querySelector("#ped-preview-" + id);
-  const library = $("library"), show = $("show"), clip = $("clip"), status = $("status");
+  const library = $("library"), reload = $("reload"), show = $("show"), clip = $("clip"), status = $("status");
+  const host = window.parent;
   const fieldGroups = [["x", "y", "z"], ["rx", "ry", "rz"]];
   const seatList = seatPanel.querySelector("#seat-plan");
   const anchor = new Group(), pose = new Group(), offset = new Vector3();
@@ -82,7 +84,8 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
   anchor.add(pose);
   scene.add(anchor);
   let asset, mixer, activeSeat;
-  let clips = [], activeClip = "", requestedPed = "", requestNumber = 0;
+  let clips = [], activeClip = "", requestedPed = "", pendingPed = "", requestNumber = 0;
+  let loading = false, gameQueue = Promise.resolve();
   function selected() {
     return seatList.value === "" ? null : inspector.seatPlan[Number(seatList.value)];
   }
@@ -92,7 +95,7 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
       new Option(animation.name || `Animação ${index + 1}`, id),
     ));
     clip.value = clips.some(({ id }) => id === saved) ? saved : "";
-    clip.disabled = !clips.length;
+    clip.disabled = !selected() || !clips.length;
   }
   function clear() {
     if (asset) {
@@ -106,10 +109,23 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
     clips = [];
     syncClips();
   }
-  async function load(gender) {
+  function requestFromGame(gender, request) {
+    const task = gameQueue.then(async () => {
+      if (request !== requestNumber) return null;
+      const native = host.godoyNative;
+      if (!native?.loadPed || !(await native.status()).configured || request !== requestNumber) return null;
+      status.textContent = "Carregando os componentes base do GTA V Legacy…";
+      return native.loadPed(gender);
+    });
+    gameQueue = task.catch(() => {});
+    return task;
+  }
+  async function load(gender, allowGame = true) {
     requestedPed = gender;
     const request = ++requestNumber;
     clear();
+    reload.disabled = true;
+    loading = Boolean(gender);
     if (!gender) {
       status.textContent = "";
       return;
@@ -119,18 +135,39 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
     try {
       const file = await readPed(gender);
       if (request !== requestNumber) return;
-      if (!file) {
-        status.textContent = "Nenhum PED salvo neste gênero. Carregue o PED de referência em Malhas ou no Conversor.";
+      const game = !file && allowGame ? await requestFromGame(gender, request) : null;
+      if (request !== requestNumber) return;
+      if (!file && !game?.assets?.length) {
+        status.textContent = "Carregue este PED pelo botão Carregar ped do GTA no Pack de roupas.";
         return;
       }
-      const result = await pedModel(file);
-      imported = result.scene;
+      const name = file?.name ?? game.ped;
+      let animations = [], storageNotice = "";
+      if (file) {
+        const result = await pedModel(file);
+        imported = result.scene;
+        animations = result.animations;
+      } else {
+        imported = new Group();
+        for (const part of game.assets)
+          imported.add(buildNativeMeshPreview(parseYdd(part.bytes), { color: 0x7d858d, allLods: false }));
+      }
       if (request !== requestNumber) return;
       const bounds = new Box3().setFromObject(imported);
       const size = bounds.getSize(new Vector3());
       const extent = size.y >= .001 ? size.y : Math.max(size.x, size.z);
       if (bounds.isEmpty() || !Number.isFinite(size.length()) || extent < .001)
         throw Error("O PED salvo precisa conter uma malha com dimensões válidas.");
+      if (game) {
+        try {
+          const saved = await rememberPedModel(gender, name, imported);
+          await rememberPedSkeleton(gender, game.assets[0].bytes);
+          if (!saved.persistent) storageNotice = " · disponível nesta sessão";
+        } catch (error) {
+          storageNotice = " · " + error.message;
+        }
+      }
+      if (request !== requestNumber) return;
       const center = bounds.getCenter(new Vector3());
       const container = new Group();
       container.scale.setScalar(1.75 / extent);
@@ -139,27 +176,38 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
       asset = container;
       mixer = new AnimationMixer(imported);
       imported = null;
-      clips = result.animations.map((animation, index) => ({ id: `${file.name}:${index}`, animation }));
+      clips = animations.map((animation, index) => ({ id: `${name}:${index}`, animation }));
       syncClips();
       status.textContent = clips.length
-        ? `${file.name} · ${clips.length} animação(ões)`
-        : `${file.name} · pose estática`;
+        ? `${name} · ${clips.length} animação(ões)`
+        : `${name} · pose estática${storageNotice}`;
     } catch (error) {
       if (request === requestNumber) status.textContent = error.message;
     } finally {
       if (imported) dispose(imported);
+      if (request === requestNumber) {
+        loading = false;
+        reload.disabled = !library.value;
+      }
     }
   }
   function sync() {
-    const seat = selected(), config = settings(seat);
+    const seat = selected();
+    if (seat && pendingPed) {
+      save({ ped: pendingPed, clip: "" });
+      pendingPed = "";
+    }
+    const config = settings(seat);
     activeSeat = seat;
-    panel.disabled = !seat;
-    library.value = config.ped;
-    $("reload").disabled = !config.ped;
-    if (requestedPed !== config.ped) void load(config.ped);
+    library.value = seat ? config.ped : pendingPed;
+    $("seat-hint").hidden = Boolean(seat);
+    show.disabled = $("reset").disabled = !seat;
+    reload.disabled = !library.value || loading;
+    if (requestedPed !== library.value) void load(library.value);
     else syncClips();
     fieldGroups.forEach((fields, group) => fields.forEach((id, axis) => {
       $(id).value = (group ? config.angles : config.offset)[axis];
+      $(id).disabled = !seat;
     }));
   }
   function save(patch) {
@@ -168,8 +216,19 @@ export function attachPassengerPreview(scene, inspector, markChanged) {
     seat.preview = { ...settings(seat), ...patch };
     markChanged();
   }
-  library.onchange = () => { save({ ped: library.value }); show.checked = true; sync(); };
-  $("reload").onclick = () => load(library.value);
+  library.onchange = () => {
+    if (selected()) save({ ped: library.value, clip: "" });
+    else pendingPed = library.value;
+    show.checked = true;
+    sync();
+  };
+  reload.onclick = () => load(library.value);
+  const onLibraryChange = ({ detail }) => {
+    if (detail?.source !== window && detail?.gender === library.value)
+      void load(library.value, !detail.removed);
+  };
+  host.addEventListener("godoy-ped-preview-changed", onLibraryChange);
+  window.addEventListener("pagehide", () => host.removeEventListener("godoy-ped-preview-changed", onLibraryChange), { once: true });
   clip.onchange = () => save({ clip: clip.value });
   fieldGroups.forEach((fields, group) => fields.forEach((id, index) => {
     $(id).oninput = () => {

@@ -24,7 +24,7 @@ try {
   });
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto(origin);
-  const { glb, art, blank, atlas } = await makeFixtures(page);
+  const { glb, art, blank, atlas, steep } = await makeFixtures(page);
   const png = (name, data) => upload(name, Buffer.from(data, "base64"));
   const loc = (id) => page.locator("#" + id);
   const download = async (id) => {
@@ -41,6 +41,10 @@ try {
     occlusionOff: true,
     shared: true,
   });
+  assert.ok(steep.left > .98 && steep.right > .98,
+    "the shallow viewing angle does not tear across steep UV islands " + JSON.stringify(steep));
+  assert.ok(steep.manual < .2, "the manual projection depth clips the curve");
+  assert.equal(steep.rear, 0, "automatic depth still protects a hidden surface");
   for (const editor of ["vehicles", "clothing"]) {
     const vehicle = editor === "vehicles";
     const url = new URL("modules/" + editor + "/index.html", origin).href;
@@ -58,14 +62,26 @@ try {
     await loc("texture-file").setInputFiles(png("base.png", blank));
     await textureRestored.last().waitFor();
     await loc("image-file").setInputFiles(png("art.png", art));
+    assert.equal(await loc("projection-mode").inputValue(), "3d");
+    await loc("tab-uv").click();
     assert.equal(await loc("projection-mode").inputValue(), "uv");
-    await loc("projection-mode").selectOption("3d");
+    await loc("uv-view").click();
+    if (vehicle) await loc("apply-decal").click();
+    const direct = await download("export");
+    await loc("projection-convert").click();
     await loc("camera-view").selectOption(view);
     await loc("scene").click();
+    assert.ok(await loc("projection-auto-depth").isChecked());
+    const surface = await download("export");
+    assert.ok(!surface.equals(direct), editor + " converts the current layer to a surface projection");
+    await loc("undo").click();
+    assert.ok((await download("export")).equals(direct), editor + " undo conversion");
+    await loc("redo").click();
+    assert.ok((await download("export")).equals(surface), editor + " redo conversion");
     await loc("projection-width").fill("1.1");
+    await loc("projection-auto-depth").uncheck();
     await loc("projection-depth").fill(".5");
     await loc("projection-depth").blur();
-    if (vehicle) await loc("apply-decal").click();
 
     const projected = await download("export");
     const samples = [[.39, .5], [.75, .64], [.25, .07]];
@@ -97,12 +113,16 @@ try {
     assert.ok((await download("export")).equals(projected), editor + " undo a surface move");
 
     await textTool.click();
-    await loc("projection-mode").selectOption("3d");
-    await loc("text-content").fill("GODOY");
+    await loc("tab-uv").click();
+    await loc("text-content").fill("marinha");
+    await loc("uv-view").click();
+    if (vehicle) await loc("apply-decal").click();
+    await loc("projection-convert").click();
+    await loc("camera-view").selectOption(view);
     await loc("scene").click();
+    assert.equal(await loc("text-content").inputValue(), "marinha", editor + " converted text stays editable");
     await loc("projection-width").fill(".9");
     await loc("projection-width").blur();
-    if (vehicle) await loc("apply-decal").click();
     const withText = await download("export");
     const islandPoints = (left, top, right, bottom) =>
       Array.from({ length: 20 * 20 }, (_, i) => [
@@ -262,7 +282,36 @@ async function makeFixtures(page) {
     projection.materials = null;
     rear.geometry.setAttribute("uv", new T.Float32BufferAttribute(left, 2));
     atlas.shared = bake(new UVProjectionBaker(renderer, () => model, () => true)).sharedUV;
+
+    subject.clear();
+    const strip = (x0, x1, z0, z1, coordinates) => {
+      const { geometry } = plate(x0, x1, z0, coordinates, "Fuselage");
+      const vertices = geometry.getAttribute("position");
+      vertices.setZ(1, z1);
+      vertices.setZ(2, z1);
+    };
+    strip(-.09, -.025, -.8, .5, left);
+    strip(-.025, .025, .5, .5, [.47, .20, .54, .20, .54, .80, .47, .80]);
+    strip(.025, .09, .5, -.8, [.58, .80, .58, .20, .92, .20, .92, .80]);
+    strip(-.09, .09, -.86, -.86, [.10, .02, .40, .02, .40, .12, .10, .12]);
+    const curved = new UVProjectionBaker(renderer, () => model, () => true);
+    Object.assign(projection, { center: [0, 0, .5], width: 1.1, height: .8, depth: .13, autoDepth: true });
+    const auto = bake(curved);
+    const coverage = (result, x0, y0, x1, y1) => {
+      let ink = 0;
+      for (let y = 0; y < 16; y++) for (let x = 0; x < 24; x++) {
+        if (sample(result, x0 + (x1 - x0) * x / 24, y0 + (y1 - y0) * y / 16)[3]) ink++;
+      }
+      return ink / (16 * 24);
+    };
+    projection.autoDepth = false;
+    const steep = {
+      left: coverage(auto, .11, .30, .38, .70),
+      right: coverage(auto, .62, .30, .88, .70),
+      rear: coverage(auto, .13, .04, .37, .10),
+      manual: coverage(bake(curved), .11, .30, .38, .70),
+    };
     renderer.dispose();
-    return { glb, blank, art: source.toDataURL().split(",")[1], atlas };
+    return { glb, blank, art: source.toDataURL().split(",")[1], atlas, steep };
   });
 }

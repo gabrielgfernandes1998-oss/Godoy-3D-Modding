@@ -3,7 +3,7 @@ import {PACK_TYPES,PROPS} from './ymt.js';
 import {TYPE_LABELS,newPackProject,importPackAssets,buildManagedPack,savePackProject,loadPackProject,validateProject,packAutosave} from './pack-project.js';
 import {parseYtd} from '../modules/vehicles/src/formats/ytd.js';
 import {parseYdd} from '../modules/vehicles/src/formats/ydd.js';
-import {readPed,rememberPed,rememberPedSkeleton} from './ped-library.js';
+import {readPed,rememberPed,rememberPedModel,rememberPedSkeleton} from './ped-library.js';
 import {createPackPreview} from './pack-preview.js';
 import './pack-builder.css';
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -68,6 +68,38 @@ export function startPackBuilder(host,{editTexture}) {
  $('#new-pack').onclick=()=>run(async()=>{commit(()=>project=newPackProject());resetFilters();if(preview)await preview.setPed(pedCache.get(project.gender)??[]);selected=null;equipped.clear();render();await updatePreview();});
  packAutosave().then(p=>{if(p){validateProject(p);restorable=p;$('#restore-pack').hidden=false;}}).catch(()=>{});$('#restore-pack').onclick=()=>run(async()=>{commit(()=>project=restorable);resetFilters();if(preview)await preview.setPed(pedCache.get(project.gender)??[]);$('#restore-pack').hidden=true;selected=project.items.find(i=>i.gender===project.gender)?.id??null;select(selected);await updatePreview(true);status('Autosave recuperado.');});
  $('#pack-frame').onclick=()=>preview?.frame();$('#pack-wireframe').onchange=e=>preview?.wireframe(e.target.checked);$('#pack-show-ped').onchange=e=>preview?.pedVisible(e.target.checked);$('#pack-local-ped').onclick=()=>$('#pack-ped-file').click();$('#pack-ped-file').onchange=e=>run(async()=>{const f=e.target.files[0];if(!f)return;await rememberPed(project.gender,f);const files=[{name:f.name,bytes:new Uint8Array(await f.arrayBuffer())}];pedCache.set(project.gender,files);await getPreview().setPed(files);$('#pack-ped-status').textContent='Ped local carregado: '+f.name;await updatePreview();});
- $('#pack-load-ped').onclick=()=>run(async()=>{const native=window.godoyNative;if(!native?.loadPed){const f=await readPed(project.gender);if(!f)throw Error('No navegador, importe um ped. O portable carrega da instalação GTA.');await getPreview().setPed([{name:f.name,bytes:new Uint8Array(await f.arrayBuffer())}]);return;}const s=await native.status();if(!s.configured){const configured=await native.configure();if(configured?.canceled)return;}status('Carregando componentes do ped pelo CodeWalker…');const gender=project.gender,result=await native.loadPed(gender);pedCache.set(gender,result.assets);if(project.gender!==gender)return;await getPreview().setPed(result.assets);if(result.assets[0])await rememberPedSkeleton(gender,result.assets[0].bytes);$('#pack-ped-status').textContent=`${result.ped} · pose estática · corpo em material neutro${result.missing?.length?' · ausentes: '+result.missing.join(', '):''}`;await updatePreview();});
+ $('#pack-load-ped').onclick=()=>run(async()=>{
+  const native=window.godoyNative,gender=project.gender;
+  const shouldShow=()=>project.gender===gender;
+  if(!native?.loadPed){
+   const file=await readPed(gender);
+   if(!file)throw Error('No navegador, importe um ped. O portable carrega da instalação GTA.');
+   const files=[{name:file.name,bytes:new Uint8Array(await file.arrayBuffer())}];
+   pedCache.set(gender,files);
+   await getPreview().setPed(files,{shouldShow});
+   if(shouldShow())$('#pack-ped-status').textContent='Ped da biblioteca carregado: '+file.name;
+   return;
+  }
+  if(!(await native.status()).configured&&(await native.configure())?.canceled)return;
+  status('Carregando componentes do ped pelo CodeWalker…');
+  const result=await native.loadPed(gender);
+  let libraryNotice='';
+  await getPreview().setPed(result.assets,{
+   shouldShow,
+   async saveModel(model){
+    try{
+     const previewSaved=await rememberPedModel(gender,result.ped,model);
+     const skeletonSaved=await rememberPedSkeleton(gender,result.assets[0].bytes);
+     libraryNotice=previewSaved.persistent&&skeletonSaved.persistent
+      ?' · disponível na biblioteca de PEDs':' · salvo nesta sessão';
+    }catch(error){libraryNotice=' · '+error.message;}
+   },
+  });
+  pedCache.set(gender,result.assets);
+  status('PED do GTA carregado.');
+  if(!shouldShow())return;
+  $('#pack-ped-status').textContent=`${result.ped} · pose estática${libraryNotice}${result.missing?.length?' · ausentes: '+result.missing.join(', '):''}`;
+  await updatePreview();
+ });
  render();return {receive,edited(data){const token=data.packToken;if(token){const i=project.items.find(i=>i.textures.some(v=>v.id===token)),v=i?.textures.find(v=>v.id===token),f=data.files.find(f=>/\.ytd$/i.test(f.name));if(!v||!f){status('A variação foi removida ou o projeto mudou. O YTD foi exportado; importe-o manualmente se precisar.');return true;}parseYtd(f.bytes);commit(()=>{const a={id:uuid(),name:f.name,bytes:f.bytes,importGender:i.gender};project.assets.push(a);v.asset=a.id;});updatePreview();status('Variação atualizada pelo editor de roupas. As demais variações foram preservadas.');return true;}const matching=data.files.filter(f=>project.assets.some(a=>a.name===f.name));if(matching.length){commit(()=>{project.assets=project.assets.map(a=>{const f=matching.find(f=>f.name===a.name);return f?{...a,bytes:f.bytes}:a;});});updatePreview();}else receive(data.files.map(f=>new File([f.bytes],f.name)));status('Arquivos atualizados pelo editor de roupas. Confira o conjunto antes de exportar.');return true;}};
 }

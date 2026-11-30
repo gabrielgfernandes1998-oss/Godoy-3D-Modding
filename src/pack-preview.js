@@ -20,10 +20,29 @@ export function createPackPreview(host,notify) {
   for(const d of doc.drawables)for(const data of d.readLod(0)){vertices+=data.vertexCount;if(vertices>1000000)throw Error('Preview acima de um milhão de vértices.');const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(data.positions,3));g.setAttribute('uv',new THREE.BufferAttribute(data.uvs,2));g.setIndex(new THREE.BufferAttribute(data.indices,1));if(data.normals)g.setAttribute('normal',new THREE.BufferAttribute(data.normals,3));else g.computeVertexNormals();
    if(!data.hasSkin){if(PROPS.includes(component)){const anchor=matrixForAnchor(component);if(anchor)g.applyMatrix4(anchor);else if(d.skeletonPointer!=null)g.applyMatrix4(previewBindMatrix(doc.resource,d.skeletonPointer,data.boneIndex));}else if(d.skeletonPointer!=null)g.applyMatrix4(previewBindMatrix(doc.resource,d.skeletonPointer,data.boneIndex));}
    const entry=previewDiffuse(d,data.shaderIndex,dictionary);
-   const map=isPed?null:texture(entry);root.add(new THREE.Mesh(g,new THREE.MeshStandardMaterial({map,color:map?0xffffff:isPed?0x7d858d:0xb34a69,side:THREE.DoubleSide,roughness:.85,wireframe:wire,alphaTest:map?.01:0})));
+   const map=isPed?null:texture(entry);root.add(new THREE.Mesh(g,new THREE.MeshStandardMaterial({map,color:map?0xffffff:isPed?0x7d858d:0xb34a69,side:THREE.DoubleSide,roughness:.85,wireframe:!isPed&&wire,alphaTest:map?.01:0})));
   }return root;
  }
- async function setPed(files){const current=++pedSequence,next=new THREE.Group(),docs=[];try{for(const f of files){if(/\.glb$/i.test(f.name)){next.add((await new GLTFLoader().parseAsync(f.bytes.buffer??f.bytes,'')).scene);}else{const doc=parseYdd(f.bytes);docs.push(doc);next.add(group(doc,null,true));}}}catch(e){dispose(next);throw e;}if(current!==pedSequence){dispose(next);return;}dispose(ped);ped.add(...next.children.slice());pedDocuments=docs;frame();}
+ async function setPed(files,{saveModel,shouldShow=()=>true}={}){
+  const current=shouldShow()?++pedSequence:null,next=new THREE.Group(),docs=[];
+  try{
+   for(const f of files){
+    if(/\.glb$/i.test(f.name))next.add((await new GLTFLoader().parseAsync(f.bytes.buffer??f.bytes,'')).scene);
+    else{
+     const doc=parseYdd(f.bytes);docs.push(doc);next.add(group(doc,null,true));
+    }
+   }
+   if(saveModel&&next.children.length)await saveModel(next);
+   if(current!==pedSequence||!shouldShow())return;
+   dispose(ped);
+   if(next.children.length){
+    next.traverse(o=>{if(o.material)o.material.wireframe=wire;});
+    ped.add(next);
+   }
+   pedDocuments=docs;
+   frame();
+  }finally{if(next.parent!==ped)dispose(next);}
+ }
  async function show(project,items,variants={}){const current=++sequence,next=new THREE.Group();try{let total=0;for(const item of items){const a=project.assets.find(a=>a.id===item.asset);if(!a)continue;const doc=parseYdd(a.bytes);total+=doc.resource.data.length;const v=item.textures.find(v=>v.id===variants[item.id])??item.textures[0],asset=project.assets.find(a=>a.id===v?.asset),dict=asset?parseYtd(asset.bytes):null;total+=dict?.resource.data.length??0;if(total>256*1024*1024)throw Error('Preview descomprimido acima de 256 MB.');next.add(group(doc,dict,false,item.component));}if(current!==sequence){dispose(next);return;}dispose(clothes);clothes.add(...next.children.slice());}catch(e){dispose(next);notify(e.message);}}
  function frame(){const box=new THREE.Box3().setFromObject(ped.visible&&ped.children.length?ped:clothes);if(box.isEmpty())return;const center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3()).length()||1;controls.target.copy(center);camera.position.copy(center).add(new THREE.Vector3(size*.65,size*.35,size*1.1));camera.near=Math.max(.0001,size/10000);camera.far=Math.max(100,size*100);camera.updateProjectionMatrix();controls.update();}
  function resize(){const {width,height}=host.getBoundingClientRect();if(width<1||height<1)return;renderer.setSize(width,height,false);camera.aspect=width/height;camera.updateProjectionMatrix();}new ResizeObserver(resize).observe(host);

@@ -8,6 +8,7 @@ import {unzipSync} from 'fflate';
 import {makeYdd,makeYtd} from '../modules/vehicles/tests/fixtures.js';
 import {parseYtd} from '../modules/vehicles/src/formats/ytd.js';
 import {inspectYmt} from '../src/ymt.js';
+import {exercisePackPassengerPeds} from './pack-passenger-flow.mjs';
 const port=4212,server=spawn(process.execPath,['node_modules/vite/bin/vite.js','preview','--host','127.0.0.1','--port',String(port),'--strictPort'],{stdio:'pipe'});let browser,logs='';server.stderr.on('data',d=>logs+=d);server.stdout.on('data',d=>logs+=d);const output=await mkdtemp(path.join(os.tmpdir(),'godoy-pack-ui-'));
 try{
  for(let n=0;n<100;n++){try{if((await fetch(`http://127.0.0.1:${port}`)).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));if(n===99)throw Error(logs);}
@@ -28,5 +29,7 @@ try{
  await page.locator('#new-pack').click();assert.equal(await page.locator('[data-piece]').count(),0);await page.locator('#pack-project-file').setInputFiles(savedPath);await page.locator('[data-piece]').nth(1).waitFor();assert.equal(await page.locator('#pack-name').inputValue(),'pack_ui');
  await page.locator('[data-piece]').filter({hasText:'jbib'}).click();await page.locator('#pack-delete').click();assert.equal(await page.locator('[data-piece]').count(),1);await page.keyboard.press('Control+z');assert.equal(await page.locator('[data-piece]').count(),2);await page.keyboard.press('Control+y');assert.equal(await page.locator('[data-piece]').count(),1);await page.keyboard.press('Control+z');
  await page.locator('#pack-group-filter').selectOption('Polícia');assert.equal(await page.locator('[data-piece]').count(),1);await page.locator('#pack-group-filter').selectOption('');
- await mkdir('.test-output',{recursive:true});await page.screenshot({path:'.test-output/pack-manager.png',fullPage:true});assert.deepEqual(errors,[]);await writeFile('.test-output/pack-browser-results.json',JSON.stringify({status:'passed',output,checks:['project round trip','independent variation painting','props YMT/filenames','reindex','local ped','groups/tags','undo/redo']},null,2));console.log('Pack browser: project, independent variants, painting, props, export, local ped, grouping and undo/redo PASS');
+ await mkdir('.test-output',{recursive:true});await page.screenshot({path:'.test-output/pack-manager.png',fullPage:true});
+ await exercisePackPassengerPeds(page);
+ assert.deepEqual(errors,[]);await writeFile('.test-output/pack-browser-results.json',JSON.stringify({status:'passed',output,checks:['project round trip','independent variation painting','props YMT/filenames','reindex','local ped','groups/tags','undo/redo','vehicle PED sharing']},null,2));console.log('Pack browser: project, independent variants, painting, props, export, local ped, grouping and undo/redo PASS');
 }finally{await browser?.close();server.kill();}

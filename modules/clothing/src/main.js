@@ -361,6 +361,7 @@ const readImage = (file) =>
   });
 editor = new WorkspaceEditor({
   show3D: () => view(false),
+  getCamera: () => camera,
   projectionBaker: new UVProjectionBaker(renderer, () => model, (mesh) => mesh.material.map === texture),
   output: textureCanvas,
   sceneCanvas: $("#scene"),
@@ -404,6 +405,7 @@ changed = false;
 $("#status").textContent = "Pronto para criar";
 function view(uv) {
   showUV = uv;
+  if (editor?.projection.setViewport(uv)) editor.sync();
   $("#uv-view").style.display = uv ? "block" : "none";
   $("#scene").style.visibility = uv ? "hidden" : "visible";
   $("#tab-uv").classList.toggle("active", uv);

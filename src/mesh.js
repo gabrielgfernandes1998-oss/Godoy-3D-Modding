@@ -8,7 +8,7 @@ import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
 import {parseYdd} from '../modules/vehicles/src/formats/ydd.js';
 import {parseYft} from '../modules/vehicles/src/formats/yft.js';
 import {mergeStaticMeshes} from './mesh-core.js';
-import {rememberPed,readPed,forgetPed,rememberPedSkeleton,readPedSkeleton,forgetPedSkeleton,pedLibraryInfo} from './ped-library.js';
+import {rememberPed,rememberPedModel,readPed,forgetPed,rememberPedSkeleton,readPedSkeleton,forgetPedSkeleton,pedLibraryInfo} from './ped-library.js';
 import {SceneHistory,snapshotTransform,applyTransform,sameTransform} from './scene-history.js';
 import {nativeMatrix,sourceUnchanged} from './ydd-export.js';
 import {buildNativeMeshPreview} from './native-mesh-preview.js';
@@ -395,8 +395,7 @@ if(!native) {
       const skeletonSaved=await rememberPedSkeleton(gender,result.assets[0].bytes);if(sequence!==restoreSequence)return;await converter?.refreshBones();$('#ped-status').textContent=`Ped do GTA carregado: ${result.ped}`;
       $('#native-status').textContent='Ped base carregado via CodeWalker. Pose estática; roupas da cena preservadas.'+(result.missing.length?' Componentes ausentes: '+result.missing.join(', '):'');
       try {
-        const data=await new GLTFExporter().parseAsync(group,{binary:true,onlyVisible:false});
-        const previewSaved=await rememberPed(gender,new File([data],result.ped+'.glb'));
+        const previewSaved=await rememberPedModel(gender,result.ped,group);
         if(!skeletonSaved.persistent||!previewSaved.persistent)$('#ped-library-status').textContent='Ped disponível somente nesta sessão. Guarde seus arquivos e importe novamente ao reabrir.';
       }catch(error){$('#native-status').textContent+=' Não foi possível guardar a cópia local: '+error.message;}
     } catch(error) {if(!group.parent)disposeGroup(group);$('#native-status').textContent=error.message;}

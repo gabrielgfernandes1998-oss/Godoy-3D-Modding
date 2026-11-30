@@ -77,10 +77,26 @@ const library=createPedLibrary({session:sharedSession(),onStatus:detail=>{if(typ
 export const pedLibraryInfo=()=>library.info();
 export async function rememberPed(gender,file){
   if(!file||!file.size||file.size>LIMIT||!/\.(ydd|glb)$/i.test(file.name))throw Error('Selecione um ped YDD ou GLB válido de até 80 MB.');
-  return library.put(gender,'preview',{name:file.name,bytes:new Uint8Array(await file.arrayBuffer())});
+  const saved=await library.put(gender,'preview',{name:file.name,bytes:new Uint8Array(await file.arrayBuffer())});
+  previewChanged(gender);
+  return saved;
+}
+export async function rememberPedModel(gender,name,scene){
+  const {GLTFExporter}=await import('three/addons/exporters/GLTFExporter.js');
+  const data=await new GLTFExporter().parseAsync(scene,{binary:true,onlyVisible:false});
+  return rememberPed(gender,new File([data],name+'.glb'));
+}
+function previewChanged(gender,removed=false){
+  if(typeof window==='undefined')return;
+  try{window.parent.dispatchEvent(new CustomEvent('godoy-ped-preview-changed',{detail:{gender,removed,source:window}}));}
+  catch{/* The library also works as a standalone page. */}
 }
 export async function readPed(gender){const record=await library.get(gender,'preview');return record?new File([record.bytes],record.name,{type:'application/octet-stream'}):null;}
-export const forgetPed=gender=>library.remove(gender,'preview');
+export async function forgetPed(gender){
+  const removed=await library.remove(gender,'preview');
+  previewChanged(gender,true);
+  return removed;
+}
 export const rememberPedSkeleton=(gender,bytes)=>library.put(gender,'skeleton',{name:gender+'-skeleton.ydd',bytes:pedSkeletonBytes(bytes)});
 export async function readPedSkeleton(gender){const record=await library.get(gender,'skeleton');return record?.bytes??null;}
 export const forgetPedSkeleton=gender=>library.remove(gender,'skeleton');

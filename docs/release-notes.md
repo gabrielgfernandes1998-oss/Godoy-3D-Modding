@@ -1,12 +1,16 @@
-# Godoy 3D Modding 0.11.22 beta
+# Godoy 3D Modding 0.11.23 beta
 
-## Projeção 3D na pintura de viaturas e roupas
+## PEDs do Pack de roupas na viatura
 
-- As ferramentas **Texto** e **Imagem** agora têm a opção **Projeção 3D** em **Modo de aplicação**. Clique sobre o modelo para posicionar a arte e use **Mover** para arrastá-la pela superfície. **UV Direto** continua disponível para a edição convencional.
-- Ajuste largura, altura, rotação, espelhamento, opacidade e profundidade no painel de propriedades. **Apenas superfícies visíveis ao projetor** vem ativado. A lista de materiais permite restringir a camada às superfícies que usam a textura ativa.
-- O editor grava a arte entre as ilhas do UV existente, inclusive ilhas rotacionadas, e prolonga as bordas da pintura para ajudar a cobrir costuras. Se duas superfícies dividirem os mesmos pixels do UV, o editor avisa que elas podem exibir a mesma pintura.
-- Textos e imagens continuam como camadas editáveis, com desfazer, refazer e salvamento de projeto. A prévia é atualizada durante os ajustes. A pintura em resolução final vai para o PNG ou o YTD editado.
-- Ao abrir um GLB com textura difusa compatível, os editores podem carregá-la como base. Materiais com outras texturas mantêm seus mapas próprios.
+- Os PEDs **Masculino · mp_m_freemode_01** e **Feminino · mp_f_freemode_01** carregados pelo CodeWalker no **Pack de roupas** ficam disponíveis na biblioteca de **Assentos e giroflex**.
+- O seletor fica disponível antes da escolha do assento. Selecione ou adicione um ponto do projeto para ver o PED nele. O editor usa o GTA V Legacy configurado para buscar um PED que ainda não tem uma prévia salva.
+- Os modelos base do GTA são exibidos em pose estática. O seletor de animações continua disponível para PEDs com clipes.
+
+## Projeção em superfícies curvas
+
+- **Texto** e **Imagem** iniciam em **Projeção 3D** no Editor 3D e em **UV Direto** no Mapa UV. Os dois modos continuam disponíveis no painel.
+- Para reaplicar uma camada editável do UV Direto, selecione-a, clique em **Projetar camada no 3D** e escolha a superfície. A camada usa a orientação da vista e mantém seu conteúdo e estilo.
+- A **Profundidade automática** acompanha a extensão do modelo para alcançar superfícies curvas. A verificação de visibilidade foi ajustada para manter a pintura contínua em faces inclinadas. Em uma projeção existente, use **Alinhar à vista atual** para ajustar a direção.
 
 ## Windows x64
 

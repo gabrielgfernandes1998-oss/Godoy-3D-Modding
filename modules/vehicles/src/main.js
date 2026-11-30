@@ -429,6 +429,7 @@ function view(uv) {
     ? `MAPA UV · ${size} × ${textureHeight}`
     : "PERSPECTIVA";
   if (editor) {
+    if (editor.projection.setViewport(uv)) editor.syncUI();
     editor.overlayCanvas.style.display = uv ? "block" : "none";
     if (uv) editor.overlay();
   }
@@ -1654,6 +1655,7 @@ function legacyDocument(image, original) {
 }
 editor = new AdvancedEditor({
   projectionBaker: new UVProjectionBaker(renderer, () => model, (mesh) => mesh.material.map === texture),
+  getCamera: () => camera,
   textureCanvas,
   ctx,
   notify: toast,

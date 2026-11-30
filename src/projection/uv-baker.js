@@ -1,5 +1,5 @@
 import {
-  AddEquation, BufferGeometry, Color, DepthTexture, DoubleSide, CustomBlending,
+  AddEquation, Box3, BufferGeometry, Color, DepthTexture, DoubleSide, CustomBlending,
   LinearFilter, Matrix4, Mesh, MeshDepthMaterial, NearestFilter, NoBlending,
   OneFactor, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Texture,
   UnsignedIntType, Vector2, Vector3, WebGLRenderTarget,
@@ -17,20 +17,42 @@ const uvVertex = `
 const bakeFragment = `
   uniform mat4 projector;
   uniform vec3 direction;
+  uniform vec3 projectorU;
+  uniform vec3 projectorV;
+  uniform vec2 depthTexel;
   uniform float facing;
-  uniform float bias;
   uniform sampler2D projectorDepth;
   uniform sampler2D sourceImage;
   uniform bool visibleOnly;
   uniform bool flipX;
   uniform bool flipY;
   varying vec3 world;
+  bool isVisible(vec3 p, vec2 slope) {
+    // Compare the same surface plane at the depth sample, including on steep faces.
+    vec2 nearest = min((floor(p.xy / depthTexel) + 0.5) * depthTexel, 1.0 - 0.5 * depthTexel);
+    float z = p.z + dot(slope, nearest - p.xy);
+    // The rasterizer rounds vertex positions to subpixel coordinates in the depth pass.
+    float epsilon = 0.00015 + 0.15 * dot(abs(slope), depthTexel);
+    if (z <= texture2D(projectorDepth, nearest).r + epsilon) return true;
+    // A texel center can lie across a fold even though this triangle is visible.
+    vec2 corner = (floor(p.xy / depthTexel - 0.5) + 0.5) * depthTexel;
+    for (int j = 0; j < 2; j++) {
+      for (int i = 0; i < 2; i++) {
+        vec2 sampleUV = corner + vec2(float(i), float(j)) * depthTexel;
+        if (any(lessThan(sampleUV, vec2(0.0))) || any(greaterThan(sampleUV, vec2(1.0)))) continue;
+        float plane = p.z + dot(slope, sampleUV - p.xy);
+        if (abs(plane - texture2D(projectorDepth, sampleUV).r) <= epsilon) return true;
+      }
+    }
+    return false;
+  }
   void main() {
     vec3 p = (projector * vec4(world, 1.0)).xyz * 0.5 + 0.5;
     if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) discard;
     vec3 normal = normalize(cross(dFdx(world), dFdy(world))) * (gl_FrontFacing ? facing : -facing);
-    if (dot(normal, direction) <= 0.015) discard;
-    if (visibleOnly && p.z > texture2D(projectorDepth, p.xy).r + bias) discard;
+    float angle = dot(normal, direction);
+    if (angle <= 0.015) discard;
+    if (visibleOnly && !isVisible(p, vec2(dot(normal, projectorU), dot(normal, projectorV)) / angle)) discard;
     vec2 sampleUv = vec2(flipX ? 1.0 - p.x : p.x, flipY ? 1.0 - p.y : p.y);
     vec4 ink = texture2D(sourceImage, sampleUv);
     if (ink.a < 0.5 / 255.0) discard;
@@ -192,7 +214,8 @@ export class UVProjectionBaker {
     }, { transparent: true, forceSinglePass: true, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor });
     this.bakeMaterial = material(uvVertex, bakeFragment, {
       tile: new Vector2(), projector: new Matrix4(), direction: new Vector3(), facing: 1,
-      bias: 0, projectorDepth: this.depth.depthTexture, sourceImage: this.source,
+      projectorU: new Vector3(), projectorV: new Vector3(), depthTexel: new Vector2(),
+      projectorDepth: this.depth.depthTexture, sourceImage: this.source,
       visibleOnly: true, flipX: false, flipY: false,
     });
     this.paddingMaterial = material(quadVertex, paddingFragment, {
@@ -203,6 +226,7 @@ export class UVProjectionBaker {
     });
     this.entries = new Map();
     this.pixels = 0;
+    this.bounds = new Box3();
   }
 
   syncModel() {
@@ -217,12 +241,15 @@ export class UVProjectionBaker {
     for (const atlas of this.atlases) atlas.key = null;
     let id = 0;
     model?.updateWorldMatrix(true, true);
+    this.bounds.makeEmpty();
     model?.traverseVisible((mesh) => {
       if (!mesh.isMesh || mesh.userData.editorHelper) return;
       const slots = geometryParts(mesh).map((part) => ({
         ...part, wrapper: part.geometry !== mesh.geometry,
       }));
       this.parts.push({ id: id++, mesh, depth: proxy(mesh.geometry), slots });
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      this.bounds.union(mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld));
     });
   }
 
@@ -271,6 +298,14 @@ export class UVProjectionBaker {
     this.renderer.render(scene, camera);
   }
 
+  depthAt(projection, frame) {
+    if (!projection.autoDepth || this.bounds.isEmpty()) return projection.depth;
+    const center = this.bounds.getCenter(new Vector3()).sub(frame.center);
+    const size = this.bounds.getSize(new Vector3()), { x, y, z } = frame.normal;
+    const radius = (size.x * Math.abs(x) + size.y * Math.abs(y) + size.z * Math.abs(z)) / 2;
+    return Math.max(.005, Math.abs(center.dot(frame.normal)) + radius + .002);
+  }
+
   bake(layer, source, width, height, preview) {
     this.syncModel();
     const parts = this.parts.filter(({ mesh }) => this.usesActiveTexture(mesh));
@@ -303,15 +338,16 @@ export class UVProjectionBaker {
       renderer.autoClear = false;
       renderer.setClearColor(0, 0);
       const frame = projectorFrame(this.model.children[0], projection, layer.rotation ?? 0);
+      const depth = this.depthAt(projection, frame);
       const camera = this.camera;
-      camera.position.copy(frame.center).addScaledVector(frame.normal, projection.depth + .001);
+      camera.position.copy(frame.center).addScaledVector(frame.normal, depth + .001);
       camera.quaternion.copy(frame.rotation);
       camera.left = -projection.width / 2;
       camera.right = projection.width / 2;
       camera.bottom = -projection.height / 2;
       camera.top = projection.height / 2;
       camera.near = .001;
-      camera.far = projection.depth * 2 + .001;
+      camera.far = depth * 2 + .001;
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld(true);
       if (projection.visibleOnly) {
@@ -340,7 +376,9 @@ export class UVProjectionBaker {
       props.projector.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       props.direction.value.copy(frame.normal);
       props.facing.value = projection.facing;
-      props.bias.value = Math.min(.006, .0005 + Math.max(projection.width, projection.height) / (projection.depth * this.depth.width * 2));
+      props.projectorU.value.set(1, 0, 0).applyQuaternion(frame.rotation).multiplyScalar(projection.width / (depth * 2));
+      props.projectorV.value.set(0, 1, 0).applyQuaternion(frame.rotation).multiplyScalar(projection.height / (depth * 2));
+      props.depthTexel.value.set(1 / this.depth.width, 1 / this.depth.height);
       props.visibleOnly.value = projection.visibleOnly;
       props.flipX.value = Boolean(layer.flipX);
       props.flipY.value = Boolean(layer.flipY);
